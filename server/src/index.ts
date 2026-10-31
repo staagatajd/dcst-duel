@@ -9,6 +9,7 @@ import {
   handleLeaveRoom,
   getRoomByUserId,
 } from "./rooms";
+import { handleStartMatch } from "./match";
 
 const app = express();
 
@@ -57,6 +58,7 @@ io.on("connection", (socket) => {
       eventName === "create-room" ||
       eventName === "join-room" ||
       eventName === "leave-room" ||
+      eventName === "start-match" ||
       eventName === "disconnect" ||
       eventName === "disconnecting"
     ) {
@@ -82,6 +84,11 @@ io.on("connection", (socket) => {
   // Client leaves their current room
   socket.on("leave-room", () => {
     handleLeaveRoom(io, socket, false);
+  });
+
+  // Host starts the match
+  socket.on("start-match", () => {
+    handleStartMatch(io, socket);
   });
 
   // Handle client disconnect (same cleanup as leave-room)

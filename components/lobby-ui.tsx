@@ -36,7 +36,8 @@ interface Player {
 
 interface RoomState {
   roomCode: string;
-  status: string;
+  status: "waiting" | "ready" | "playing";
+  hostUsername: string;
   players: Player[];
 }
 
@@ -69,10 +70,16 @@ function StatusPill({ status }: { status: ConnStatus }) {
 // ── Waiting room panel ─────────────────────────────────────────────────────
 function WaitingRoom({
   roomState,
+  username,
+  matchStarting,
   onLeave,
+  onStart,
 }: {
   roomState: RoomState;
+  username: string;
+  matchStarting: boolean;
   onLeave: () => void;
+  onStart: () => void;
 }) {
   const [copied, setCopied] = useState(false);
 
@@ -81,6 +88,9 @@ function WaitingRoom({
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
+
+  // True when this player is the host.
+  const isHost = username === roomState.hostUsername;
 
   const statusText =
     roomState.players.length >= 2
@@ -92,7 +102,10 @@ function WaitingRoom({
       <div className="p-7 flex flex-col gap-5">
         <div className="flex flex-col gap-1">
           <h2 className="font-semibold text-base text-foreground">Room</h2>
-          <p className="text-sm text-muted-foreground">{statusText}</p>
+          {/* Show "Match starting…" banner when the server confirms the match is starting */}
+          <p className="text-sm text-muted-foreground">
+            {matchStarting ? "Match starting…" : statusText}
+          </p>
         </div>
 
         {/* Room code with copy button */}
@@ -133,6 +146,23 @@ function WaitingRoom({
 
         {/* TODO: render match screen here when roomState.status === "ready" */}
 
+        {/* Host sees "Start match"; guest sees a waiting line. Hidden while match is starting. */}
+        {!matchStarting && (
+          isHost ? (
+            <Button
+              onClick={onStart}
+              disabled={roomState.players.length < 2}
+              className="w-full text-sm cursor-pointer"
+            >
+              Start match
+            </Button>
+          ) : (
+            <p className="text-sm text-muted-foreground text-center">
+              Waiting for the host to start
+            </p>
+          )
+        )}
+
         <Button
           variant="destructive"
           onClick={onLeave}
@@ -161,6 +191,8 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
   // null = lobby view; non-null = waiting room view
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [roomError, setRoomError] = useState<string | null>(null);
+  // True while the server is transitioning the room into a match.
+  const [matchStarting, setMatchStarting] = useState(false);
 
   const [code, setCode] = useState("");
   const [joinError, setJoinError] = useState<string | null>(null);
@@ -169,6 +201,9 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
   const retryDone = useRef(false);
   // Tracks whether the logout button is loading.
   const [logoutLoading, setLogoutLoading] = useState(false);
+  // Ref so socket listeners can read the latest roomState without stale closure.
+  const roomStateRef = useRef<RoomState | null>(null);
+  useEffect(() => { roomStateRef.current = roomState; }, [roomState]);
 
   // ── Connect on mount, disconnect on unmount ──────────────────────────────
   useEffect(() => {
@@ -242,39 +277,85 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
     }
 
     function onRoomCreated({ roomCode }: { roomCode: string }) {
-      setRoomState({ roomCode, status: "waiting", players: [] });
+      setRoomState({ roomCode, status: "waiting", hostUsername: "", players: [] });
       setRoomError(null);
+      setMatchStarting(false); // reset on new room
     }
 
     function onRoomJoined({ roomCode }: { roomCode: string }) {
-      setRoomState({ roomCode, status: "waiting", players: [] });
+      setRoomState({ roomCode, status: "waiting", hostUsername: "", players: [] });
       setRoomError(null);
+      setMatchStarting(false); // reset on join
     }
 
     function onRoomState(state: RoomState) {
+      const prev = roomStateRef.current;
+
+      // Bug 1 fix: if the room is no longer "playing", clear the starting banner.
+      if (state.status !== "playing") {
+        setMatchStarting(false);
+      }
+
+      // "Opponent left" toast — only when a guest dropped out (not the host,
+      // whose departure triggers "room-closed" instead).
+      if (prev && prev.players.length === 2 && state.players.length < 2) {
+        const newUsernames = new Set(state.players.map((p) => p.username));
+        const leaver = prev.players.find((p) => !newUsernames.has(p.username));
+        if (leaver) {
+          toast("Opponent left", {
+            description: `${leaver.username} left the room`,
+            duration: 6000,
+            closeButton: true,
+            icon: <TriangleAlert className="size-4 text-warning" aria-hidden="true" />,
+            classNames: {
+              toast: "!bg-card !border !border-warning/40 !text-foreground",
+              title: "!text-foreground !font-semibold",
+              description: "!text-muted-foreground",
+              closeButton:
+                "!bg-card !border-border !text-muted-foreground hover:!text-foreground",
+            },
+          });
+        }
+      }
+
       setRoomState(state);
     }
 
     function onRoomError(message: string) {
-      setRoomError(message);
+      // If already in a room, show as a toast; otherwise use the lobby error slot.
+      if (roomStateRef.current !== null) {
+        toast.error(message);
+      } else {
+        setRoomError(message);
+      }
     }
 
-    function onRoomClosed({ reason }: { reason: string }) {
+    function onRoomClosed({ reason: _reason, hostUsername }: { reason: string; hostUsername?: string }) {
+      // Resolve the host's name before clearing state.
+      const hostName =
+        (hostUsername && hostUsername.trim()) ||
+        roomStateRef.current?.hostUsername ||
+        "The host";
       setRoomState(null);
-      toast("Room closed", {
-        description: reason,
+      setMatchStarting(false); // reset when room closes
+      toast("Host left", {
+        description: `${hostName} left the room`,
         duration: 6000,
         closeButton: true,
         icon: <TriangleAlert className="size-4 text-warning" aria-hidden="true" />,
         classNames: {
-          toast:
-            "!bg-card !border !border-warning/40 !text-foreground",
+          toast: "!bg-card !border !border-warning/40 !text-foreground",
           title: "!text-foreground !font-semibold",
           description: "!text-muted-foreground",
           closeButton:
             "!bg-card !border-border !text-muted-foreground hover:!text-foreground",
         },
       });
+    }
+
+    // Server fires this when the match countdown begins.
+    function onMatchStarting(_data: { roomCode: string }) {
+      setMatchStarting(true);
     }
 
     socket.on("connect", onConnect);
@@ -285,6 +366,7 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
     socket.on("room-state", onRoomState);
     socket.on("room-error", onRoomError);
     socket.on("room-closed", onRoomClosed);
+    socket.on("match-starting", onMatchStarting);
 
     return () => {
       socket.off("connect", onConnect);
@@ -295,6 +377,7 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
       socket.off("room-state", onRoomState);
       socket.off("room-error", onRoomError);
       socket.off("room-closed", onRoomClosed);
+      socket.off("match-starting", onMatchStarting);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -348,6 +431,12 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
   const handleLeave = useCallback(() => {
     socket.emit("leave-room");
     setRoomState(null);
+    setMatchStarting(false); // reset when leaving
+  }, []);
+
+  // Emit "start-match" — server validates host identity.
+  const handleStart = useCallback(() => {
+    socket.emit("start-match");
   }, []);
 
   const inRoom = roomState !== null;
@@ -432,7 +521,7 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
 
           {/* Waiting room OR action cards */}
           {inRoom ? (
-            <WaitingRoom roomState={roomState} onLeave={handleLeave} />
+            <WaitingRoom roomState={roomState} username={username} matchStarting={matchStarting} onLeave={handleLeave} onStart={handleStart} />
           ) : (
             <div className="flex flex-col sm:flex-row gap-5 items-stretch">
 

@@ -7,7 +7,7 @@ export interface RoomPlayer {
   socketId: string;
 }
 
-export type RoomStatus = "waiting" | "ready";
+export type RoomStatus = "waiting" | "ready" | "playing";
 
 export interface Room {
   roomCode: string;
@@ -19,6 +19,7 @@ export interface Room {
 export interface PublicRoomState {
   roomCode: string;
   status: RoomStatus;
+  hostUsername: string;
   players: { username: string }[];
 }
 
@@ -36,6 +37,8 @@ export function toRoomState(room: Room): PublicRoomState {
   return {
     roomCode: room.roomCode,
     status: room.status,
+    hostUsername:
+      room.players.find((p) => p.userId === room.hostUserId)?.username ?? "",
     players: room.players.map((p) => ({ username: p.username })),
   };
 }
@@ -108,7 +111,7 @@ export function handleCreateRoom(io: Server, socket: Socket): void {
 export function handleJoinRoom(
   io: Server,
   socket: Socket,
-  payload: { roomCode?: string }
+  payload: { roomCode?: string },
 ): void {
   const userId = socket.data.userId;
   const username = socket.data.username;
@@ -161,7 +164,7 @@ export function handleJoinRoom(
 export function handleLeaveRoom(
   io: Server,
   socket: Socket,
-  isDisconnect: boolean = false
+  isDisconnect: boolean = false,
 ): void {
   const userId = socket.data.userId;
   const room = getRoomByUserId(userId);
@@ -179,7 +182,10 @@ export function handleLeaveRoom(
     // Host leaves: notify guest and delete the room
     const guest = room.players.find((p) => p.userId !== userId);
     if (guest) {
-      io.to(guest.socketId).emit("room-closed", { reason: "Host left" });
+      io.to(guest.socketId).emit("room-closed", {
+        reason: "Host left",
+        hostUsername: socket.data.username,
+      });
       const guestSocket = io.sockets.sockets.get(guest.socketId);
       guestSocket?.leave(room.roomCode);
     }
