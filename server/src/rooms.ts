@@ -14,6 +14,8 @@ export interface Room {
   hostUserId: string;
   players: RoomPlayer[];
   status: RoomStatus;
+  matchId?: string;
+  problemId?: string;
 }
 
 export interface PublicRoomState {

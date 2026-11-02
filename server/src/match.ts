@@ -1,7 +1,27 @@
 import { Server, Socket } from "socket.io";
-import { getRoomByUserId } from "./rooms";
+import { getRoomByUserId, rooms } from "./rooms";
+import { supabaseAdmin } from "./db";
 
-export function handleStartMatch(io: Server, socket: Socket): void {
+// How long a match lasts, in seconds (15 minutes). Change it any time.
+const MATCH_TIME_LIMIT_SECONDS = 15 * 60;
+
+// Pick one random problem id from the database.
+// Returns null if there is a database error or no problems exist.
+async function pickRandomProblemId(): Promise<string | null> {
+  const { data, error } = await supabaseAdmin.from("problems").select("id");
+
+  if (error || !data || data.length === 0) {
+    return null;
+  }
+
+  const pick = data[Math.floor(Math.random() * data.length)];
+  return pick.id as string;
+}
+
+export async function handleStartMatch(
+  io: Server,
+  socket: Socket,
+): Promise<void> {
   const userId = socket.data.userId;
   const room = getRoomByUserId(userId);
 
@@ -30,7 +50,74 @@ export function handleStartMatch(io: Server, socket: Socket): void {
     return;
   }
 
-  // All guards passed, so it is safe to start.
+  // Lock the room first, so a second "start-match" fails Guard 4
+  // while we wait for the database.
+  const previousStatus = room.status;
   room.status = "playing";
-  io.to(room.roomCode).emit("match-starting", { roomCode: room.roomCode });
+
+  try {
+    const problemId = await pickRandomProblemId();
+
+    // The room may have changed while we waited (a player left).
+    // If so, stop quietly. The leave code already fixed the status.
+    if (
+      rooms.get(room.roomCode) !== room ||
+      room.status !== "playing" ||
+      room.players.length < 2
+    ) {
+      return;
+    }
+
+    if (!problemId) {
+      room.status = previousStatus;
+      socket.emit("room-error", "No problems available");
+      return;
+    }
+
+    // The host is player 1. The other player is player 2.
+    const guest = room.players.find((p) => p.userId !== room.hostUserId);
+    if (!guest) {
+      room.status = previousStatus;
+      return;
+    }
+
+    // Save the match in the database.
+    const { data: match, error: insertError } = await supabaseAdmin
+      .from("matches")
+      .insert({
+        problem_id: problemId,
+        player1_id: room.hostUserId,
+        player2_id: guest.userId,
+        status: "in_progress",
+        match_time_limit_seconds: MATCH_TIME_LIMIT_SECONDS,
+        started_at: new Date().toISOString(),
+      })
+      .select("id")
+      .single();
+
+    if (insertError || !match) {
+      room.status = previousStatus;
+      socket.emit("room-error", "Could not start the match");
+      return;
+    }
+
+    // The room may have changed again while we waited.
+    // If so, delete the row we just saved so no orphan is left.
+    if (
+      rooms.get(room.roomCode) !== room ||
+      room.status !== "playing" ||
+      room.players.length < 2
+    ) {
+      await supabaseAdmin.from("matches").delete().eq("id", match.id);
+      return;
+    }
+
+    room.problemId = problemId;
+    room.matchId = match.id as string;
+    io.to(room.roomCode).emit("match-starting", { roomCode: room.roomCode });
+  } catch {
+    // Unexpected error: undo the lock so the host can try again.
+    room.status = previousStatus;
+    socket.emit("room-error", "Could not start the match");
+  }
 }
