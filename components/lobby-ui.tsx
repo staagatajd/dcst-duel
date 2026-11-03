@@ -466,11 +466,30 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
 
   const inRoom = roomState !== null;
 
+  // Derive opponent username from room state (the other player).
+  const opponentUsername =
+    roomState?.players.find((p) => p.username !== username)?.username ?? "Opponent";
+
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
     <div className="flex flex-col min-h-full">
       <Toaster position="top-center" />
 
+      {/* While a match is active the MatchScreen renders its own full-page
+          layout with its own arena header, so we hide the lobby top bar and
+          welcome card entirely. The Toaster stays mounted above everything. */}
+      {matchData ? (
+        <MatchScreen
+          matchData={matchData}
+          onLeave={handleLeave}
+          myUsername={username}
+          myWins={wins}
+          myLosses={losses}
+          opponentUsername={opponentUsername}
+          statusPill={<StatusPill status={connStatus} />}
+        />
+      ) : (
+        <>
       {/* ── Top bar ─────────────────────────────────────────────────────── */}
       <header className="flex items-center justify-between px-5 py-3.5 border-b border-border bg-card">
         {/* Logo */}
@@ -546,10 +565,7 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
 
           {/* Match screen, waiting room, or action cards */}
           {inRoom ? (
-            matchData ? (
-              // Full match screen while a match is running.
-              <MatchScreen matchData={matchData} onLeave={handleLeave} />
-            ) : (
+            matchData ? null : ( // matchData branch handled above
               <WaitingRoom roomState={roomState} username={username} matchStarting={false} starting={starting} onLeave={handleLeave} onStart={handleStart} />
             )
           ) : (
@@ -659,6 +675,8 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
           )}
         </div>
       </main>
+        </>
+      )}
     </div>
   );
 }
