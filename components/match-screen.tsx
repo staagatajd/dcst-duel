@@ -40,6 +40,71 @@ function initials(name: string): string {
   return name.slice(0, 2).toUpperCase();
 }
 
+// ── Lightweight custom markdown renderer ──────────────────────────────────
+// Safely parses **bold**, `inline code`, and paragraphs without raw HTML or external packages.
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const elements: React.ReactNode[] = [];
+  // Match either inline code `code` or bold **bold**
+  const regex = /(`([^`]+)`)|(\*\*([^*]+)\*\*)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      elements.push(text.slice(lastIndex, match.index));
+    }
+    if (match[2] !== undefined) {
+      // Inline code chip with muted background and mono font
+      elements.push(
+        <code
+          key={`code-${key++}`}
+          className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground font-medium border border-border/50"
+        >
+          {match[2]}
+        </code>
+      );
+    } else if (match[4] !== undefined) {
+      // Bold text
+      elements.push(
+        <strong key={`bold-${key++}`} className="font-semibold text-foreground">
+          {match[4]}
+        </strong>
+      );
+    }
+    lastIndex = regex.lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    elements.push(text.slice(lastIndex));
+  }
+
+  return elements;
+}
+
+function MarkdownRenderer({ content }: { content: string }) {
+  if (!content) return null;
+  const paragraphs = content.trim().split(/\n{2,}/);
+
+  return (
+    <div className="space-y-3">
+      {paragraphs.map((p, pIdx) => {
+        const lines = p.split("\n");
+        return (
+          <p key={pIdx} className="text-sm text-foreground leading-relaxed">
+            {lines.map((line, lIdx) => (
+              <span key={lIdx}>
+                {lIdx > 0 && <br />}
+                {renderInlineMarkdown(line)}
+              </span>
+            ))}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
 // ── Language tab list ─────────────────────────────────────────────────────
 const LANGUAGES = [
   { id: "c",    label: "C",      Icon: Code2 },
@@ -54,15 +119,14 @@ type ProblemTab = "problem" | "samples";
 // ── Results tab list ──────────────────────────────────────────────────────
 type ResultsTab = "results" | "console";
 
-// ── Small diagonal-stripe background used in the players bar ─────────────
-// Pure CSS via inline style — no hardcoded colors; uses CSS vars.
-const stripeStyle = (dir: "left" | "right"): React.CSSProperties => ({
-  background: `repeating-linear-gradient(
-    ${dir === "left" ? "135deg" : "45deg"},
-    color-mix(in oklch, var(--primary) 6%, transparent) 0px,
-    color-mix(in oklch, var(--primary) 6%, transparent) 1px,
+// ── Diagonal stripe pattern helper for backgrounds ────────────────────────
+const streakBackground = (colorVar: string, opacityPercent: number) => ({
+  backgroundImage: `repeating-linear-gradient(
+    135deg,
+    color-mix(in oklch, var(${colorVar}) ${opacityPercent}%, transparent) 0px,
+    color-mix(in oklch, var(${colorVar}) ${opacityPercent}%, transparent) 1px,
     transparent 1px,
-    transparent 10px
+    transparent 14px
   )`,
 });
 
@@ -90,14 +154,12 @@ export function MatchScreen({
 }: MatchScreenProps) {
   const { problem, endsAt, serverNow } = matchData;
 
-  // ── Clock (unchanged logic) ───────────────────────────────────────────
-  // clockOffset keeps our local clock in sync with the server's clock.
+  // ── Clock (unchanged state logic) ─────────────────────────────────────
   const [clockOffset] = useState(() => serverNow - Date.now());
   const [remainingMs, setRemainingMs] = useState(
     () => endsAt - (Date.now() + clockOffset)
   );
 
-  // Tick ~4 times per second using the server-corrected clock.
   useEffect(() => {
     const id = setInterval(() => {
       setRemainingMs(endsAt - (Date.now() + clockOffset));
@@ -108,10 +170,11 @@ export function MatchScreen({
   const remainingSec = remainingMs / 1000;
   const timesUp = remainingSec <= 0;
 
-  // Timer color — warning under 60 s, destructive under 10 s.
-  let timerColor = "var(--foreground)";
-  if (remainingSec < 10) timerColor = "var(--destructive)";
-  else if (remainingSec < 60) timerColor = "var(--warning)";
+  // Timer color — warning (amber) by default, destructive (red) under 10 s and at 0.
+  let timerColor = "var(--warning)";
+  if (remainingSec <= 10 || timesUp) {
+    timerColor = "var(--destructive)";
+  }
 
   // ── Local UI state ────────────────────────────────────────────────────
   const [problemTab, setProblemTab] = useState<ProblemTab>("problem");
@@ -119,48 +182,55 @@ export function MatchScreen({
 
   // ─────────────────────────────────────────────────────────────────────
   return (
-    // Full-page column; min-height uses dvh so mobile browser bars don't
-    // clip content.
-    <div className="flex flex-col min-h-[100dvh] bg-background">
+    // Full-page column; fixed viewport height on desktop with internal scrolling,
+    // natural height on mobile browsers.
+    <div className="flex flex-col min-h-[100dvh] lg:h-[100dvh] lg:max-h-[100dvh] lg:overflow-hidden bg-background">
 
       {/* ════════════════════════════════════════════════════════════════
           ARENA HEADER — sticky so the clock is always visible on scroll.
           ════════════════════════════════════════════════════════════════ */}
       <header
         className="sticky top-0 z-30 flex items-center justify-between gap-3 px-4 h-14
-                   bg-card border-b border-border shadow-sm"
-        style={{
-          // Subtle diagonal stripe over the header background.
-          backgroundImage: `repeating-linear-gradient(
-            135deg,
-            color-mix(in oklch, var(--primary) 4%, transparent) 0px,
-            color-mix(in oklch, var(--primary) 4%, transparent) 1px,
-            transparent 1px,
-            transparent 14px
-          )`,
-        }}
+                   bg-card border-b border-border shadow-xs shrink-0 relative overflow-hidden"
+        style={streakBackground("--primary", 4)}
       >
-        {/* Left — logo + arena label */}
-        <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+        {/* Diagonal accent streaks in header */}
+        <div
+          aria-hidden="true"
+          className="hidden sm:block absolute left-48 top-0 bottom-0 w-8 bg-primary/10 skew-x-[-25deg] pointer-events-none"
+        />
+        <div
+          aria-hidden="true"
+          className="hidden sm:block absolute left-60 top-0 bottom-0 w-2 bg-primary/15 skew-x-[-25deg] pointer-events-none"
+        />
+        <div
+          aria-hidden="true"
+          className="hidden sm:block absolute right-52 top-0 bottom-0 w-8 bg-primary/10 skew-x-[-25deg] pointer-events-none"
+        />
+        <div
+          aria-hidden="true"
+          className="hidden sm:block absolute right-64 top-0 bottom-0 w-2 bg-primary/15 skew-x-[-25deg] pointer-events-none"
+        />
+
+        {/* Left — DCST DUEL in all caps + arena label */}
+        <div className="flex items-center gap-2.5 min-w-0 shrink-0 relative z-10">
           <span
             className={`${pressStart2P.className} text-[11px] leading-none text-foreground
-                        tracking-tight select-none whitespace-nowrap`}
+                        tracking-wider select-none whitespace-nowrap`}
           >
-            DCST Duel
+            DCST DUEL
           </span>
-          {/* Divider — hidden on small phones */}
           <span
             aria-hidden="true"
             className="hidden sm:inline-block h-4 w-px bg-border opacity-60"
           />
-          {/* "1v1 Coding Arena" — hidden on phones to save space */}
           <span className="hidden sm:inline text-xs text-muted-foreground whitespace-nowrap">
             1v1 Coding Arena
           </span>
         </div>
 
-        {/* Center — countdown */}
-        <div className="flex flex-col items-center gap-0.5 shrink-0">
+        {/* Center — countdown with clock icon */}
+        <div className="flex flex-col items-center shrink-0 relative z-10">
           <div className="flex items-center gap-1.5">
             <Timer
               className="size-4 shrink-0"
@@ -168,23 +238,22 @@ export function MatchScreen({
               aria-hidden="true"
             />
             <span
-              className="font-mono text-2xl font-bold tabular-nums leading-none"
+              className="font-mono text-2xl font-bold tabular-nums leading-none tracking-tight"
               style={{ color: timerColor }}
             >
               {timesUp ? "Time's up" : formatTime(remainingSec)}
             </span>
           </div>
-          <span className="text-[11px] text-muted-foreground leading-none">
-            Time left
-          </span>
+          {!timesUp && (
+            <span className="text-xs text-muted-foreground leading-none mt-1">
+              Time Left
+            </span>
+          )}
         </div>
 
         {/* Right — connection status + leave button */}
-        <div className="flex items-center gap-2 shrink-0">
-          {/* Status pill passed in from LobbyUI — unchanged */}
+        <div className="flex items-center gap-2 shrink-0 relative z-10">
           {statusPill}
-
-          {/* Leave match — icon-only on phones, icon+text on sm+ */}
           <Button
             variant="outline"
             onClick={onLeave}
@@ -200,129 +269,185 @@ export function MatchScreen({
       </header>
 
       {/* ════════════════════════════════════════════════════════════════
-          PLAYERS BAR
+          PLAYERS BAR — slanted panels clustered closely around the center VS
           ════════════════════════════════════════════════════════════════ */}
       <div
-        className="flex items-stretch min-h-[72px] border-b border-border overflow-hidden"
-        style={{
-          background: `linear-gradient(
-            to bottom,
-            color-mix(in oklch, var(--card) 90%, var(--background)),
-            var(--card)
-          )`,
-        }}
+        className="relative flex items-center justify-center min-h-[76px] sm:min-h-[82px] px-3 py-2.5
+                   border-b border-border overflow-hidden bg-card/60 shrink-0"
+        style={streakBackground("--primary", 5)}
       >
-        {/* ── Me (left) ── */}
+        {/* Background diagonal streaks flanking the player panels */}
         <div
-          className="flex-1 flex items-center gap-3 px-4 py-3 min-w-0 relative"
-          style={stripeStyle("left")}
-        >
-          {/* Avatar — round, primary tinted */}
-          <div
-            className="size-10 sm:size-11 rounded-full flex items-center justify-center
-                       font-mono font-bold text-sm shrink-0 border border-primary/40
-                       text-primary-foreground select-none"
-            style={{
-              background:
-                "linear-gradient(135deg, var(--primary), color-mix(in oklch, var(--primary) 70%, var(--card)))",
-            }}
-            aria-hidden="true"
-          >
-            {initials(myUsername)}
-          </div>
-
-          <div className="flex flex-col gap-0.5 min-w-0">
-            {/* "You" label */}
-            <span className="text-xs text-muted-foreground leading-none">
-              You
-            </span>
-            {/* Username — truncated on small screens */}
-            <span className="font-semibold text-sm text-foreground truncate leading-snug">
-              {myUsername}
-            </span>
-            {/* Wins / losses — my side only */}
-            <span className="text-xs font-mono leading-none mt-0.5">
-              <span className="text-success">{myWins}W</span>
-              <span className="text-muted-foreground mx-1">·</span>
-              <span className="text-destructive">{myLosses}L</span>
-            </span>
-          </div>
-
-          {/* Slanted right edge — a thin angled divider toward center.
-              Hidden on phones where both panels would be too narrow. */}
-          <div
-            aria-hidden="true"
-            className="hidden sm:block absolute right-0 top-0 bottom-0 w-8"
-            style={{
-              background:
-                "linear-gradient(to bottom right, transparent 49%, var(--border) 50%, var(--background) 51%)",
-            }}
-          />
-        </div>
-
-        {/* ── VS center badge ── */}
-        <div className="flex items-center justify-center px-4 sm:px-6 shrink-0 z-10">
-          <span
-            className={`${pressStart2P.className} text-base sm:text-lg leading-none text-muted-foreground select-none`}
-          >
-            VS
-          </span>
-        </div>
-
-        {/* ── Opponent (right) ── */}
+          aria-hidden="true"
+          className="hidden md:block absolute left-12 top-0 bottom-0 w-10 bg-primary/10 skew-x-[-25deg] pointer-events-none"
+        />
         <div
-          className="flex-1 flex items-center justify-end gap-3 px-4 py-3 min-w-0 relative"
-          style={stripeStyle("right")}
-        >
-          {/* Slanted left edge toward center */}
-          <div
-            aria-hidden="true"
-            className="hidden sm:block absolute left-0 top-0 bottom-0 w-8"
-            style={{
-              background:
-                "linear-gradient(to bottom left, transparent 49%, var(--border) 50%, var(--background) 51%)",
-            }}
-          />
+          aria-hidden="true"
+          className="hidden md:block absolute left-28 top-0 bottom-0 w-3 bg-primary/15 skew-x-[-25deg] pointer-events-none"
+        />
+        <div
+          aria-hidden="true"
+          className="hidden md:block absolute right-12 top-0 bottom-0 w-10 bg-destructive/10 skew-x-[-25deg] pointer-events-none"
+        />
+        <div
+          aria-hidden="true"
+          className="hidden md:block absolute right-28 top-0 bottom-0 w-3 bg-destructive/15 skew-x-[-25deg] pointer-events-none"
+        />
 
-          <div className="flex flex-col items-end gap-0.5 min-w-0">
-            <span className="text-xs text-muted-foreground leading-none">
-              Opponent
-            </span>
-            <span className="font-semibold text-sm text-foreground truncate leading-snug">
-              {opponentUsername}
-            </span>
-            {/* No stats shown for the opponent */}
-          </div>
+        {/* Centered battle matchup container */}
+        <div className="relative z-10 flex items-center justify-center w-full max-w-3xl gap-2 sm:gap-4 px-1">
 
-          {/* Avatar — round, destructive tinted */}
+          {/* ── Me (left panel, purple tint, slanted toward VS) ── */}
           <div
-            className="size-10 sm:size-11 rounded-full flex items-center justify-center
-                       font-mono font-bold text-sm shrink-0 border border-destructive/40
-                       text-foreground select-none"
+            className="relative flex-1 min-w-0 max-w-[210px] sm:max-w-[270px] h-16 sm:h-[72px]
+                       flex items-center rounded-l-lg sm:rounded-l-xl border-y border-l border-primary/75
+                       bg-primary/10 overflow-hidden"
             style={{
-              background:
-                "linear-gradient(135deg, color-mix(in oklch, var(--destructive) 60%, var(--card)), color-mix(in oklch, var(--destructive) 35%, var(--card)))",
+              clipPath: "polygon(0 0, calc(100% - 18px) 0, 100% 100%, 0 100%)",
             }}
-            aria-hidden="true"
           >
-            {initials(opponentUsername)}
+            {/* Diagonal streaks inside player panel */}
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 pointer-events-none opacity-25"
+              style={streakBackground("--primary", 16)}
+            />
+
+            {/* Slanted right edge brighter purple border */}
+            <svg
+              className="absolute right-0 top-0 bottom-0 h-full w-[18px] pointer-events-none"
+              viewBox="0 0 18 100"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              <line
+                x1="0"
+                y1="0"
+                x2="18"
+                y2="100"
+                stroke="color-mix(in oklch, var(--primary) 85%, white)"
+                strokeWidth="1.5"
+                vectorEffect="non-scaling-stroke"
+              />
+            </svg>
+
+            {/* Content: Avatar + You label + Name + Record */}
+            <div className="relative z-10 flex items-center gap-2 sm:gap-3 pl-2 sm:pl-3.5 pr-5 sm:pr-6 min-w-0">
+              <div
+                className="size-11 sm:size-12 rounded-full flex items-center justify-center
+                           font-mono font-bold text-sm sm:text-base shrink-0 border border-primary/60
+                           text-primary-foreground select-none shadow-xs"
+                style={{
+                  background:
+                    "linear-gradient(135deg, var(--primary), color-mix(in oklch, var(--primary) 65%, black))",
+                }}
+                aria-hidden="true"
+              >
+                {initials(myUsername)}
+              </div>
+
+              <div className="flex flex-col min-w-0 justify-center">
+                <span className="text-[11px] sm:text-xs text-muted-foreground leading-none">
+                  You
+                </span>
+                <span className="font-bold text-xs sm:text-sm text-foreground truncate leading-tight mt-0.5">
+                  {myUsername || "You"}
+                </span>
+                <div className="flex items-center gap-1.5 font-mono text-[11px] sm:text-xs leading-none mt-1">
+                  <span className="text-success font-medium">{myWins}W</span>
+                  <span className="text-muted-foreground/60">·</span>
+                  <span className="text-destructive font-medium">{myLosses}L</span>
+                </div>
+              </div>
+            </div>
           </div>
+
+          {/* ── VS Center badge (bigger) ── */}
+          <div className="flex flex-col items-center justify-center shrink-0 px-2 sm:px-3 select-none">
+            <span
+              className={`${pressStart2P.className} text-base sm:text-2xl text-primary drop-shadow-[0_0_6px_color-mix(in_oklch,var(--primary)_40%,transparent)]`}
+            >
+              VS
+            </span>
+          </div>
+
+          {/* ── Opponent (right panel, red tint, slanted toward VS) ── */}
+          <div
+            className="relative flex-1 min-w-0 max-w-[210px] sm:max-w-[270px] h-16 sm:h-[72px]
+                       flex items-center justify-end rounded-r-lg sm:rounded-r-xl border-y border-r border-destructive/75
+                       bg-destructive/10 overflow-hidden"
+            style={{
+              clipPath: "polygon(18px 0, 100% 0, 100% 100%, 0 100%)",
+            }}
+          >
+            {/* Diagonal streaks inside player panel */}
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 pointer-events-none opacity-25"
+              style={streakBackground("--destructive", 16)}
+            />
+
+            {/* Slanted left edge brighter red border */}
+            <svg
+              className="absolute left-0 top-0 bottom-0 h-full w-[18px] pointer-events-none"
+              viewBox="0 0 18 100"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              <line
+                x1="18"
+                y1="0"
+                x2="0"
+                y2="100"
+                stroke="color-mix(in oklch, var(--destructive) 85%, white)"
+                strokeWidth="1.5"
+                vectorEffect="non-scaling-stroke"
+              />
+            </svg>
+
+            {/* Content: Opponent label + Name + Avatar */}
+            <div className="relative z-10 flex items-center justify-end gap-2 sm:gap-3 pl-5 sm:pl-6 pr-2 sm:pr-3.5 min-w-0">
+              <div className="flex flex-col items-end min-w-0 justify-center">
+                <span className="text-[11px] sm:text-xs text-muted-foreground leading-none">
+                  Opponent
+                </span>
+                <span className="font-bold text-xs sm:text-sm text-foreground truncate leading-tight mt-0.5">
+                  {opponentUsername || "Opponent"}
+                </span>
+              </div>
+
+              <div
+                className="size-11 sm:size-12 rounded-full flex items-center justify-center
+                           font-mono font-bold text-sm sm:text-base shrink-0 border border-destructive/60
+                           text-foreground select-none shadow-xs"
+                style={{
+                  background:
+                    "linear-gradient(135deg, color-mix(in oklch, var(--destructive) 75%, black), color-mix(in oklch, var(--destructive) 50%, black))",
+                }}
+                aria-hidden="true"
+              >
+                {initials(opponentUsername)}
+              </div>
+            </div>
+          </div>
+
         </div>
       </div>
 
       {/* ════════════════════════════════════════════════════════════════
-          MAIN CONTENT — two columns on lg+, single column below.
+          MAIN CONTENT — two equal-height columns on desktop (lg+),
+          vertically stacked on mobile.
           ════════════════════════════════════════════════════════════════ */}
-      <main className="flex-1 flex flex-col lg:flex-row gap-3 p-3 min-w-0 overflow-hidden">
+      <main className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 p-3 min-w-0 lg:overflow-hidden">
 
         {/* ── LEFT COLUMN: problem card ─────────────────────────────── */}
-        <section className="flex flex-col lg:w-[45%] xl:w-[42%] min-w-0">
+        <section className="flex flex-col lg:w-[45%] xl:w-[42%] min-w-0 min-h-0 lg:h-full">
           <div
-            className="flex flex-col flex-1 rounded-xl border border-border bg-card
-                       shadow-sm overflow-hidden"
+            className="flex flex-col h-full rounded-xl border border-border bg-card
+                       shadow-xs overflow-hidden"
           >
             {/* Tab bar */}
-            <div className="flex border-b border-border">
+            <div className="shrink-0 flex border-b border-border">
               {(
                 [
                   { id: "problem" as ProblemTab, label: "Problem", Icon: FileText },
@@ -334,17 +459,17 @@ export function MatchScreen({
                   type="button"
                   onClick={() => setProblemTab(id)}
                   className={[
-                    "relative flex items-center gap-2 px-4 min-h-[44px] font-mono text-sm",
+                    "relative flex items-center gap-2 px-4 min-h-[44px] font-mono text-xs",
                     "font-medium transition-colors focus:outline-none focus-visible:ring-2",
-                    "focus-visible:ring-ring cursor-pointer",
+                    "focus-visible:ring-ring cursor-pointer select-none",
                     problemTab === id
-                      ? "text-foreground"
+                      ? "text-foreground font-semibold"
                       : "text-muted-foreground hover:text-foreground/80",
                   ].join(" ")}
                 >
                   <Icon className="size-3.5 shrink-0" aria-hidden="true" />
                   {label}
-                  {/* Active underline */}
+                  {/* Active underline indicator */}
                   {problemTab === id && (
                     <span
                       aria-hidden="true"
@@ -356,56 +481,54 @@ export function MatchScreen({
             </div>
 
             {/* Tab content — scrollable inside the card */}
-            <div className="flex-1 overflow-y-auto p-5">
+            <div className="flex-1 min-h-0 overflow-y-auto p-5">
 
-              {/* Problem tab */}
+              {/* Problem tab with markdown renderer */}
               {problemTab === "problem" && (
                 <div className="flex flex-col gap-3">
                   <h2 className="font-semibold text-xl text-foreground leading-snug">
                     {problem.title}
                   </h2>
-                  {/* Description — whitespace-pre-wrap preserved as required */}
-                  <p className="text-sm text-foreground whitespace-pre-wrap leading-relaxed">
-                    {problem.description}
-                  </p>
+                  <MarkdownRenderer content={problem.description} />
                 </div>
               )}
 
-              {/* Sample tests tab */}
+              {/* Sample tests tab with Example 1 header bars */}
               {problemTab === "samples" && (
-                <div className="flex flex-col gap-5">
+                <div className="flex flex-col gap-4">
                   {problem.samples.length === 0 ? (
                     <p className="text-sm text-muted-foreground">
                       No sample tests available.
                     </p>
                   ) : (
                     problem.samples.map((sample, i) => (
-                      <div key={i} className="flex flex-col gap-2">
-                        {/* Sample label */}
-                        <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                          Sample {i + 1}
-                        </p>
-                        {/* Two columns on sm+; stacked on phones */}
-                        <div className="grid sm:grid-cols-2 gap-2">
+                      <div
+                        key={i}
+                        className="flex flex-col rounded-lg border border-border bg-card/60 overflow-hidden shadow-xs"
+                      >
+                        {/* Header bar: "Example 1" */}
+                        <div className="flex items-center gap-2 px-3.5 py-2 bg-muted/50 border-b border-border">
+                          <span className="size-2 rounded-full bg-primary" aria-hidden="true" />
+                          <span className="font-mono text-xs font-semibold text-foreground">
+                            Example {i + 1}
+                          </span>
+                        </div>
+
+                        {/* Input & Output */}
+                        <div className="p-3.5 flex flex-col gap-3">
                           <div className="flex flex-col gap-1">
-                            <span className="text-xs text-muted-foreground">Input</span>
-                            {/* overflow-x-auto so long lines scroll sideways
-                                inside the box — page never scrolls sideways. */}
-                            <pre
-                              className="font-mono text-xs bg-muted rounded-md p-3
-                                         overflow-x-auto text-foreground whitespace-pre"
-                            >
+                            <span className="font-mono text-xs text-muted-foreground font-medium">
+                              Input
+                            </span>
+                            <pre className="font-mono text-xs bg-muted/60 rounded-md p-2.5 overflow-x-auto text-foreground border border-border/40 whitespace-pre">
                               {sample.input}
                             </pre>
                           </div>
                           <div className="flex flex-col gap-1">
-                            <span className="text-xs text-muted-foreground">
-                              Expected output
+                            <span className="font-mono text-xs text-muted-foreground font-medium">
+                              Expected Output
                             </span>
-                            <pre
-                              className="font-mono text-xs bg-muted rounded-md p-3
-                                         overflow-x-auto text-foreground whitespace-pre"
-                            >
+                            <pre className="font-mono text-xs bg-muted/60 rounded-md p-2.5 overflow-x-auto text-foreground border border-border/40 whitespace-pre">
                               {sample.expectedOutput}
                             </pre>
                           </div>
@@ -419,34 +542,45 @@ export function MatchScreen({
           </div>
         </section>
 
-        {/* ── RIGHT COLUMN: editor + results ───────────────────────── */}
-        <section className="flex flex-col gap-3 flex-1 min-w-0">
+        {/* ── RIGHT COLUMN: editor + results (ends at equal bottom line) ── */}
+        <section className="flex flex-col gap-3 flex-1 min-w-0 min-h-0 lg:h-full">
 
-          {/* ── Editor card ── */}
+          {/* ── Editor card (takes most of the height) ── */}
           <div
-            className="flex flex-col rounded-xl border border-border bg-card
-                       shadow-sm overflow-hidden"
+            className="flex flex-col lg:flex-[3] min-h-0 rounded-xl border border-border bg-card
+                       shadow-xs overflow-hidden"
           >
-            {/* Language tab bar + Submit button — scrollable tab row */}
-            <div className="flex items-center border-b border-border">
-              {/* Language tabs — scroll sideways on small screens */}
+            {/* Language tab bar + Submit button */}
+            <div className="shrink-0 flex items-center border-b border-border">
+              {/* Language tabs with C++ highlighted */}
               <div className="flex overflow-x-auto min-w-0 flex-1 scrollbar-none">
-                {LANGUAGES.map(({ id, label, Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    disabled
-                    title="Coming soon"
-                    className={[
-                      "flex items-center gap-1.5 px-3 min-h-[44px] font-mono text-sm",
-                      "font-medium whitespace-nowrap opacity-50 cursor-not-allowed",
-                      "text-muted-foreground",
-                    ].join(" ")}
-                  >
-                    <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                    {label}
-                  </button>
-                ))}
+                {LANGUAGES.map(({ id, label, Icon }) => {
+                  const isHighlighted = id === "cpp";
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      disabled
+                      title="Coming soon"
+                      className={[
+                        "relative flex items-center gap-1.5 px-3.5 min-h-[44px] font-mono text-xs font-medium whitespace-nowrap cursor-not-allowed select-none transition-colors",
+                        isHighlighted
+                          ? "text-foreground font-semibold bg-muted/40"
+                          : "text-muted-foreground/60 opacity-60 hover:text-muted-foreground",
+                      ].join(" ")}
+                    >
+                      <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                      {label}
+                      {/* Active indicator on highlighted C++ tab */}
+                      {isHighlighted && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute inset-x-2 bottom-0 h-[2px] rounded-full bg-primary"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
               </div>
 
               {/* Vertical divider */}
@@ -455,29 +589,24 @@ export function MatchScreen({
                 className="h-5 w-px bg-border opacity-60 mx-1 shrink-0"
               />
 
-              {/* Submit — disabled, with tooltip */}
-              <div className="px-2 shrink-0">
+              {/* Submit button — visible indigo, slightly dimmed */}
+              <div className="px-2.5 shrink-0">
                 <Button
                   disabled
                   title="Coming soon"
-                  className="min-h-[44px] cursor-not-allowed opacity-50 gap-1.5"
+                  className="h-8 px-4 cursor-not-allowed gap-1.5 font-semibold text-xs bg-primary text-primary-foreground opacity-85 hover:bg-primary shadow-xs"
                 >
-                  <Play className="size-3.5 shrink-0" aria-hidden="true" />
+                  <Play className="size-3.5 shrink-0 fill-current" aria-hidden="true" />
                   Submit
                 </Button>
               </div>
             </div>
 
-            {/* Editor body — line numbers + placeholder message.
-                overflow-x-auto keeps long lines contained. */}
-            <div
-              className="flex overflow-x-auto bg-background"
-              style={{ minHeight: "220px" }}
-            >
+            {/* Editor body with line numbers */}
+            <div className="flex-1 min-h-[200px] lg:min-h-0 overflow-auto bg-background flex">
               {/* Line numbers column */}
               <div
-                className="flex flex-col items-end px-3 pt-4 pb-4 select-none shrink-0
-                           border-r border-border"
+                className="flex flex-col items-end px-3 py-4 select-none shrink-0 border-r border-border bg-muted/10"
                 aria-hidden="true"
               >
                 {Array.from({ length: 9 }, (_, i) => (
@@ -490,8 +619,8 @@ export function MatchScreen({
                 ))}
               </div>
 
-              {/* Code area */}
-              <div className="flex-1 px-4 pt-4 pb-4 flex items-start">
+              {/* Code area placeholder */}
+              <div className="flex-1 px-4 py-4 flex items-start">
                 <p className="font-mono text-sm text-muted-foreground leading-6">
                   Code editor coming next
                 </p>
@@ -499,13 +628,13 @@ export function MatchScreen({
             </div>
           </div>
 
-          {/* ── Results card ── */}
+          {/* ── Results card (takes the rest) ── */}
           <div
-            className="flex flex-col rounded-xl border border-border bg-card
-                       shadow-sm overflow-hidden"
+            className="flex flex-col lg:flex-1 min-h-0 rounded-xl border border-border bg-card
+                       shadow-xs overflow-hidden"
           >
             {/* Results tab bar */}
-            <div className="flex border-b border-border">
+            <div className="shrink-0 flex border-b border-border">
               {(
                 [
                   { id: "results" as ResultsTab, label: "Results", Icon: FlaskConical },
@@ -517,11 +646,11 @@ export function MatchScreen({
                   type="button"
                   onClick={() => setResultsTab(id)}
                   className={[
-                    "relative flex items-center gap-2 px-4 min-h-[44px] font-mono text-sm",
+                    "relative flex items-center gap-2 px-4 min-h-[44px] font-mono text-xs",
                     "font-medium transition-colors focus:outline-none focus-visible:ring-2",
-                    "focus-visible:ring-ring cursor-pointer",
+                    "focus-visible:ring-ring cursor-pointer select-none",
                     resultsTab === id
-                      ? "text-foreground"
+                      ? "text-foreground font-semibold"
                       : "text-muted-foreground hover:text-foreground/80",
                   ].join(" ")}
                 >
@@ -538,7 +667,7 @@ export function MatchScreen({
             </div>
 
             {/* Empty state for both tabs */}
-            <div className="px-5 py-8 flex items-center justify-center">
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 sm:py-4 flex items-center justify-center">
               <p className="text-sm text-muted-foreground text-center">
                 Submit your code to see results here.
               </p>
