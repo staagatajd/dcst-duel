@@ -18,6 +18,49 @@ async function pickRandomProblemId(): Promise<string | null> {
   return pick.id as string;
 }
 
+// What both players are allowed to see about a problem.
+interface MatchProblem {
+  title: string;
+  description: string;
+  samples: { input: string; expectedOutput: string }[];
+}
+
+// Load a problem and its PUBLIC sample tests only.
+// Hidden tests (is_sample = false) must never be sent to players.
+async function loadProblemForPlayers(
+  problemId: string
+): Promise<MatchProblem | null> {
+  const { data: problem, error } = await supabaseAdmin
+    .from("problems")
+    .select("title, description")
+    .eq("id", problemId)
+    .single();
+
+  if (error || !problem) {
+    return null;
+  }
+
+  const { data: samples, error: samplesError } = await supabaseAdmin
+    .from("problem_test_cases")
+    .select("input, expected_output")
+    .eq("problem_id", problemId)
+    .eq("is_sample", true); // <- this line keeps hidden tests private
+
+  if (samplesError || !samples) {
+    return null;
+  }
+
+  return {
+    title: problem.title,
+    description: problem.description,
+    samples: samples.map((s) => ({
+      input: s.input,
+      expectedOutput: s.expected_output,
+    })),
+  };
+}
+
+
 export async function handleStartMatch(
   io: Server,
   socket: Socket,
