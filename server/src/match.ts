@@ -19,6 +19,7 @@ async function pickRandomProblemId(): Promise<string | null> {
 }
 
 // What both players are allowed to see about a problem.
+// Difficulty is intentionally omitted — players should not see it.
 interface MatchProblem {
   title: string;
   description: string;
@@ -98,6 +99,12 @@ export async function handleStartMatch(
   const previousStatus = room.status;
   room.status = "playing";
 
+  const undoLock = () => {
+    if (rooms.get(room.roomCode) === room && room.status === "playing") {
+      room.status = previousStatus;
+    }
+  };
+
   try {
     const problemId = await pickRandomProblemId();
 
@@ -112,17 +119,30 @@ export async function handleStartMatch(
     }
 
     if (!problemId) {
-      room.status = previousStatus;
+      undoLock();
       socket.emit("room-error", "No problems available");
+      return;
+    }
+
+    // Load the problem for both players BEFORE saving any database row.
+    // If this fails, we leave no match row behind.
+    const problem = await loadProblemForPlayers(problemId);
+    if (!problem) {
+      undoLock();
+      socket.emit("room-error", "Could not start the match");
       return;
     }
 
     // The host is player 1. The other player is player 2.
     const guest = room.players.find((p) => p.userId !== room.hostUserId);
     if (!guest) {
-      room.status = previousStatus;
+      undoLock();
       return;
     }
+
+    // Build the match clock timestamps.
+    const startedAt = new Date();
+    const endsAt = startedAt.getTime() + MATCH_TIME_LIMIT_SECONDS * 1000;
 
     // Save the match in the database.
     const { data: match, error: insertError } = await supabaseAdmin
@@ -133,13 +153,13 @@ export async function handleStartMatch(
         player2_id: guest.userId,
         status: "in_progress",
         match_time_limit_seconds: MATCH_TIME_LIMIT_SECONDS,
-        started_at: new Date().toISOString(),
+        started_at: startedAt.toISOString(),
       })
       .select("id")
       .single();
 
     if (insertError || !match) {
-      room.status = previousStatus;
+      undoLock();
       socket.emit("room-error", "Could not start the match");
       return;
     }
@@ -157,10 +177,15 @@ export async function handleStartMatch(
 
     room.problemId = problemId;
     room.matchId = match.id as string;
-    io.to(room.roomCode).emit("match-starting", { roomCode: room.roomCode });
+    io.to(room.roomCode).emit("match-starting", {
+      roomCode: room.roomCode,
+      problem,
+      endsAt,
+      serverNow: Date.now(),
+    });
   } catch {
     // Unexpected error: undo the lock so the host can try again.
-    room.status = previousStatus;
+    undoLock();
     socket.emit("room-error", "Could not start the match");
   }
 }

@@ -23,6 +23,7 @@ import { socket } from "@/lib/socket";
 import { pressStart2P } from "@/lib/fonts";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
+import { MatchScreen, type MatchData } from "@/components/match-screen";
 
 // Shared inner padding for every card.
 const CARD_INNER = "p-7 flex flex-col gap-4 flex-1";
@@ -72,12 +73,14 @@ function WaitingRoom({
   roomState,
   username,
   matchStarting,
+  starting,
   onLeave,
   onStart,
 }: {
   roomState: RoomState;
   username: string;
   matchStarting: boolean;
+  starting: boolean;
   onLeave: () => void;
   onStart: () => void;
 }) {
@@ -151,10 +154,17 @@ function WaitingRoom({
           isHost ? (
             <Button
               onClick={onStart}
-              disabled={roomState.players.length < 2}
+              disabled={roomState.players.length < 2 || starting}
               className="w-full text-sm cursor-pointer"
             >
-              Start match
+              {starting ? (
+                <>
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                  Starting…
+                </>
+              ) : (
+                "Start match"
+              )}
             </Button>
           ) : (
             <p className="text-sm text-muted-foreground text-center">
@@ -191,8 +201,12 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
   // null = lobby view; non-null = waiting room view
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [roomError, setRoomError] = useState<string | null>(null);
-  // True while the server is transitioning the room into a match.
-  const [matchStarting, setMatchStarting] = useState(false);
+  // Non-null while a match is in progress. Replaces the old matchStarting boolean.
+  const [matchData, setMatchData] = useState<MatchData | null>(null);
+  // True from the moment the host clicks "Start match" until the server responds.
+  const [starting, setStarting] = useState(false);
+  // Holds the safety-timeout id so we can cancel it if the server responds first.
+  const startingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [code, setCode] = useState("");
   const [joinError, setJoinError] = useState<string | null>(null);
@@ -279,21 +293,24 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
     function onRoomCreated({ roomCode }: { roomCode: string }) {
       setRoomState({ roomCode, status: "waiting", hostUsername: "", players: [] });
       setRoomError(null);
-      setMatchStarting(false); // reset on new room
+      setMatchData(null); // reset on new room
+      setStarting(false);
     }
 
     function onRoomJoined({ roomCode }: { roomCode: string }) {
       setRoomState({ roomCode, status: "waiting", hostUsername: "", players: [] });
       setRoomError(null);
-      setMatchStarting(false); // reset on join
+      setMatchData(null); // reset on join
+      setStarting(false);
     }
 
     function onRoomState(state: RoomState) {
       const prev = roomStateRef.current;
 
-      // Bug 1 fix: if the room is no longer "playing", clear the starting banner.
+      // If the room is no longer "playing", clear any active match data.
       if (state.status !== "playing") {
-        setMatchStarting(false);
+        setMatchData(null);
+        setStarting(false); // server resolved the start attempt
       }
 
       // "Opponent left" toast — only when a guest dropped out (not the host,
@@ -328,6 +345,7 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
       } else {
         setRoomError(message);
       }
+      setStarting(false); // re-enable the button on error
     }
 
     function onRoomClosed({ reason: _reason, hostUsername }: { reason: string; hostUsername?: string }) {
@@ -337,7 +355,8 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
         roomStateRef.current?.hostUsername ||
         "The host";
       setRoomState(null);
-      setMatchStarting(false); // reset when room closes
+      setMatchData(null); // reset when room closes
+      setStarting(false);
       toast("Host left", {
         description: `${hostName} left the room`,
         duration: 6000,
@@ -353,9 +372,10 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
       });
     }
 
-    // Server fires this when the match countdown begins.
-    function onMatchStarting(_data: { roomCode: string }) {
-      setMatchStarting(true);
+    // Server fires this when the match is ready — store the full payload.
+    function onMatchStarting(data: MatchData) {
+      setMatchData(data);
+      setStarting(false); // match confirmed, no longer pending
     }
 
     socket.on("connect", onConnect);
@@ -431,12 +451,17 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
   const handleLeave = useCallback(() => {
     socket.emit("leave-room");
     setRoomState(null);
-    setMatchStarting(false); // reset when leaving
+    setMatchData(null); // reset when leaving
+    setStarting(false);
   }, []);
 
   // Emit "start-match" — server validates host identity.
   const handleStart = useCallback(() => {
+    setStarting(true);
     socket.emit("start-match");
+    // Safety net: if the server never responds, unlock the button after 15 s.
+    if (startingTimeoutRef.current) clearTimeout(startingTimeoutRef.current);
+    startingTimeoutRef.current = setTimeout(() => setStarting(false), 15_000);
   }, []);
 
   const inRoom = roomState !== null;
@@ -519,9 +544,14 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
             <p className="text-xs text-destructive text-center">{fatalMsg}</p>
           )}
 
-          {/* Waiting room OR action cards */}
+          {/* Match screen, waiting room, or action cards */}
           {inRoom ? (
-            <WaitingRoom roomState={roomState} username={username} matchStarting={matchStarting} onLeave={handleLeave} onStart={handleStart} />
+            matchData ? (
+              // Full match screen while a match is running.
+              <MatchScreen matchData={matchData} onLeave={handleLeave} />
+            ) : (
+              <WaitingRoom roomState={roomState} username={username} matchStarting={false} starting={starting} onLeave={handleLeave} onStart={handleStart} />
+            )
           ) : (
             <div className="flex flex-col sm:flex-row gap-5 items-stretch">
 
