@@ -14,19 +14,19 @@ import {
   LogOut,
   TriangleAlert,
 } from "lucide-react";
-import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { createClient } from "@/lib/supabase/client";
 import { socket } from "@/lib/socket";
-import { pressStart2P } from "@/lib/fonts";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
 import { MatchScreen, type MatchData } from "@/components/match-screen";
-
-// Shared inner padding for every card.
-const CARD_INNER = "p-7 flex flex-col gap-4 flex-1";
+import {
+  ArenaHeader,
+  ArenaPlayersBar,
+  initials,
+} from "@/components/arena-ui";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 type ConnStatus = "connecting" | "connected" | "offline";
@@ -46,7 +46,7 @@ interface RoomState {
 function StatusPill({ status }: { status: ConnStatus }) {
   if (status === "connected") {
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs text-success">
+      <span className="inline-flex items-center gap-1.5 text-xs text-success font-medium">
         <Wifi className="size-3.5" aria-hidden="true" />
         Connected
       </span>
@@ -54,35 +54,45 @@ function StatusPill({ status }: { status: ConnStatus }) {
   }
   if (status === "connecting") {
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+      <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground font-medium">
         <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
         Connecting…
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1.5 text-xs text-destructive">
+    <span className="inline-flex items-center gap-1.5 text-xs text-destructive font-medium">
       <WifiOff className="size-3.5" aria-hidden="true" />
       Offline
     </span>
   );
 }
 
-// ── Waiting room panel ─────────────────────────────────────────────────────
+// ── Waiting room view ──────────────────────────────────────────────────────
 function WaitingRoom({
   roomState,
   username,
+  wins,
+  losses,
   matchStarting,
   starting,
+  connStatus,
+  logoutLoading,
   onLeave,
   onStart,
+  onLogout,
 }: {
   roomState: RoomState;
   username: string;
+  wins: number;
+  losses: number;
   matchStarting: boolean;
   starting: boolean;
+  connStatus: ConnStatus;
+  logoutLoading: boolean;
   onLeave: () => void;
   onStart: () => void;
+  onLogout: () => void;
 }) {
   const [copied, setCopied] = useState(false);
 
@@ -92,8 +102,12 @@ function WaitingRoom({
     setTimeout(() => setCopied(false), 1500);
   };
 
-  // True when this player is the host.
+  // True when this player is the room host.
   const isHost = username === roomState.hostUsername;
+
+  // Find opponent in the room, if any.
+  const opponent = roomState.players.find((p) => p.username !== username);
+  const opponentUsername = opponent ? opponent.username : null;
 
   const statusText =
     roomState.players.length >= 2
@@ -101,91 +115,188 @@ function WaitingRoom({
       : "Waiting for an opponent…";
 
   return (
-    <Card className="border-border">
-      <div className="p-7 flex flex-col gap-5">
-        <div className="flex flex-col gap-1">
-          <h2 className="font-semibold text-base text-foreground">Room</h2>
-          {/* Show "Match starting…" banner when the server confirms the match is starting */}
-          <p className="text-sm text-muted-foreground">
-            {matchStarting ? "Match starting…" : statusText}
-          </p>
-        </div>
-
-        {/* Room code with copy button */}
-        <div className="flex items-center gap-3">
-          <span className="font-mono text-2xl font-bold tracking-widest text-foreground">
-            {roomState.roomCode}
-          </span>
-          <Button
-            variant="outline"
-            size="icon-sm"
-            onClick={copyCode}
-            aria-label="Copy room code"
-            className="shrink-0 cursor-pointer"
-          >
-            {copied ? (
-              <Check className="size-3.5 text-success" aria-hidden="true" />
-            ) : (
-              <Copy className="size-3.5" aria-hidden="true" />
-            )}
-          </Button>
-        </div>
-
-        {/* Player list */}
-        <div className="flex flex-col gap-2">
-          {roomState.players.map((p, i) => (
-            <div key={i} className="flex items-center gap-2 text-sm text-foreground">
-              <span className="inline-block size-2 rounded-full bg-success shrink-0" />
-              {p.username}
-            </div>
-          ))}
-          {roomState.players.length < 2 && (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <span className="inline-block size-2 rounded-full border border-border shrink-0" />
-              Waiting…
-            </div>
-          )}
-        </div>
-
-        {/* TODO: render match screen here when roomState.status === "ready" */}
-
-        {/* Host sees "Start match"; guest sees a waiting line. Hidden while match is starting. */}
-        {!matchStarting && (
-          isHost ? (
+    <div className="flex flex-col min-h-[100dvh] bg-background">
+      {/* ── Arena Header ────────────────────────────────────────────── */}
+      <ArenaHeader
+        centerContent={
+          <div className="hidden md:flex items-center gap-2 px-3 py-1 rounded-full border border-border bg-muted/40 font-mono text-xs text-muted-foreground select-none">
+            <span
+              className="size-1.5 rounded-full bg-warning animate-pulse"
+              aria-hidden="true"
+            />
+            <span>WAITING ROOM</span>
+          </div>
+        }
+        rightContent={
+          <>
+            <StatusPill status={connStatus} />
+            <span className="text-xs text-muted-foreground hidden sm:inline font-mono">
+              {username}
+            </span>
             <Button
-              onClick={onStart}
-              disabled={roomState.players.length < 2 || starting}
-              className="w-full text-sm cursor-pointer"
+              variant="outline"
+              onClick={onLogout}
+              disabled={logoutLoading}
+              aria-label="Log out"
+              className="cursor-pointer min-h-[44px] sm:min-h-0 text-xs font-semibold gap-1.5"
             >
-              {starting ? (
-                <>
-                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                  Starting…
-                </>
-              ) : (
-                "Start match"
-              )}
+              <LogOut className="size-4 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">
+                {logoutLoading ? "Logging out…" : "Log out"}
+              </span>
             </Button>
-          ) : (
-            <p className="text-sm text-muted-foreground text-center">
-              Waiting for the host to start
-            </p>
-          )
-        )}
+          </>
+        }
+      />
 
-        <Button
-          variant="destructive"
-          onClick={onLeave}
-          className="w-full text-sm cursor-pointer"
-        >
-          Leave room
-        </Button>
-      </div>
-    </Card>
+      {/* ── Players Bar (Purple Me on left, VS in center, Red Opponent on right) ── */}
+      <ArenaPlayersBar
+        myUsername={username}
+        myWins={wins}
+        myLosses={losses}
+        opponentUsername={opponentUsername}
+      />
+
+      {/* ── Main content area ───────────────────────────────────────── */}
+      <main className="flex-1 min-h-0 flex items-center justify-center p-4 sm:p-6 lg:p-8">
+        <div className="w-full max-w-lg flex flex-col rounded-xl border border-border bg-card shadow-xs overflow-hidden">
+          {/* Card header bar */}
+          <div className="flex items-center gap-2 px-4 py-3 bg-muted/50 border-b border-border">
+            <span className="size-2 rounded-full bg-primary" aria-hidden="true" />
+            <span className="font-mono text-xs font-semibold text-foreground">
+              Room Lobby
+            </span>
+          </div>
+
+          {/* Card body */}
+          <div className="p-6 sm:p-7 flex flex-col gap-6">
+            {/* Status section */}
+            <div className="flex flex-col gap-1">
+              <h2 className="font-semibold text-base sm:text-lg text-foreground">
+                Room
+              </h2>
+              <p className="text-xs sm:text-sm text-muted-foreground">
+                {matchStarting ? "Match starting…" : statusText}
+              </p>
+            </div>
+
+            {/* Room code display with copy button */}
+            <div className="flex flex-col gap-1.5 p-4 rounded-lg border border-border bg-muted/30">
+              <span className="font-mono text-xs text-muted-foreground font-medium uppercase tracking-wider">
+                Room code
+              </span>
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-mono text-2xl sm:text-3xl font-bold tracking-widest text-foreground select-all">
+                  {roomState.roomCode}
+                </span>
+                <Button
+                  variant="outline"
+                  onClick={copyCode}
+                  aria-label="Copy room code"
+                  className="cursor-pointer min-h-[44px] gap-1.5 px-3.5 font-mono text-xs"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="size-4 text-success" aria-hidden="true" />
+                      <span className="text-success font-medium">Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="size-4" aria-hidden="true" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </Button>
+              </div>
+            </div>
+
+            {/* Combatants roster */}
+            <div className="flex flex-col gap-2 rounded-lg border border-border bg-card/60 p-3.5 shadow-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-xs text-muted-foreground font-medium">
+                  Combatants ({roomState.players.length}/2)
+                </span>
+              </div>
+              {roomState.players.map((p, i) => (
+                <div
+                  key={i}
+                  className="flex items-center justify-between text-xs sm:text-sm text-foreground py-1"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className="size-2 rounded-full bg-success shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span className="font-medium">{p.username}</span>
+                    {p.username === roomState.hostUsername && (
+                      <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
+                        Host
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-xs text-muted-foreground font-mono">
+                    Ready
+                  </span>
+                </div>
+              ))}
+              {roomState.players.length < 2 && (
+                <div className="flex items-center gap-2.5 text-xs sm:text-sm text-muted-foreground py-1">
+                  <span
+                    className="size-2 rounded-full border border-border animate-pulse shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>Waiting for opponent…</span>
+                </div>
+              )}
+            </div>
+
+            {/* Host actions / guest status */}
+            <div className="flex flex-col gap-3 pt-1">
+              {!matchStarting && (
+                isHost ? (
+                  <Button
+                    onClick={onStart}
+                    disabled={roomState.players.length < 2 || starting}
+                    className="w-full min-h-[44px] text-sm font-semibold cursor-pointer bg-primary text-primary-foreground hover:bg-primary/90 shadow-xs"
+                  >
+                    {starting ? (
+                      <>
+                        <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                        Starting…
+                      </>
+                    ) : (
+                      "Start match"
+                    )}
+                  </Button>
+                ) : (
+                  <div className="py-2.5 px-3 rounded-lg border border-border bg-muted/40 text-center">
+                    <p className="text-xs sm:text-sm text-muted-foreground font-medium flex items-center justify-center gap-2">
+                      <Loader2
+                        className="size-3.5 animate-spin text-primary"
+                        aria-hidden="true"
+                      />
+                      Waiting for the host to start
+                    </p>
+                  </div>
+                )
+              )}
+
+              <Button
+                variant="destructive"
+                onClick={onLeave}
+                className="w-full min-h-[44px] text-sm font-semibold cursor-pointer"
+              >
+                Leave room
+              </Button>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
   );
 }
 
-// ── LobbyUI — receives server-fetched profile data as props ────────────────
+// ── LobbyUI — receives profile data from server page ───────────────────────
 interface LobbyUIProps {
   username: string;
   wins: number;
@@ -201,7 +312,7 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
   // null = lobby view; non-null = waiting room view
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [roomError, setRoomError] = useState<string | null>(null);
-  // Non-null while a match is in progress. Replaces the old matchStarting boolean.
+  // Non-null while a match is in progress.
   const [matchData, setMatchData] = useState<MatchData | null>(null);
   // True from the moment the host clicks "Start match" until the server responds.
   const [starting, setStarting] = useState(false);
@@ -215,9 +326,11 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
   const retryDone = useRef(false);
   // Tracks whether the logout button is loading.
   const [logoutLoading, setLogoutLoading] = useState(false);
-  // Ref so socket listeners can read the latest roomState without stale closure.
+  // Ref so socket listeners can read latest roomState without stale closure.
   const roomStateRef = useRef<RoomState | null>(null);
-  useEffect(() => { roomStateRef.current = roomState; }, [roomState]);
+  useEffect(() => {
+    roomStateRef.current = roomState;
+  }, [roomState]);
 
   // ── Connect on mount, disconnect on unmount ──────────────────────────────
   useEffect(() => {
@@ -225,12 +338,11 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
 
     async function connect() {
       const supabase = createClient();
-      // Read the session token right before connecting — never use service role key.
       const {
         data: { session },
       } = await supabase.auth.getSession();
 
-      if (cancelled) return; // React dev-mode strict cleanup fired already
+      if (cancelled) return;
 
       if (!session?.access_token) {
         router.push("/");
@@ -247,8 +359,7 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
       cancelled = true;
       socket.disconnect();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [router]);
 
   // ── Socket event listeners ───────────────────────────────────────────────
   useEffect(() => {
@@ -266,7 +377,6 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
       const msg = err.message;
 
       if (msg === "Unauthorized") {
-        // Token rejected — redirect to login.
         socket.disconnect();
         router.push("/");
         return;
@@ -274,13 +384,11 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
 
       if (msg === "Already connected in another tab") {
         if (!retryDone.current) {
-          // React dev-mode fires effects twice; wait 500 ms and retry once.
           retryDone.current = true;
           setTimeout(() => {
             if (socket.disconnected) socket.connect();
           }, 500);
         } else {
-          // Still failing after retry — show the message.
           setFatalMsg("You are already connected in another tab.");
           setConnStatus("offline");
         }
@@ -293,28 +401,26 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
     function onRoomCreated({ roomCode }: { roomCode: string }) {
       setRoomState({ roomCode, status: "waiting", hostUsername: "", players: [] });
       setRoomError(null);
-      setMatchData(null); // reset on new room
+      setMatchData(null);
       setStarting(false);
     }
 
     function onRoomJoined({ roomCode }: { roomCode: string }) {
       setRoomState({ roomCode, status: "waiting", hostUsername: "", players: [] });
       setRoomError(null);
-      setMatchData(null); // reset on join
+      setMatchData(null);
       setStarting(false);
     }
 
     function onRoomState(state: RoomState) {
       const prev = roomStateRef.current;
 
-      // If the room is no longer "playing", clear any active match data.
       if (state.status !== "playing") {
         setMatchData(null);
-        setStarting(false); // server resolved the start attempt
+        setStarting(false);
       }
 
-      // "Opponent left" toast — only when a guest dropped out (not the host,
-      // whose departure triggers "room-closed" instead).
+      // "Opponent left" toast when guest leaves.
       if (prev && prev.players.length === 2 && state.players.length < 2) {
         const newUsernames = new Set(state.players.map((p) => p.username));
         const leaver = prev.players.find((p) => !newUsernames.has(p.username));
@@ -339,23 +445,26 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
     }
 
     function onRoomError(message: string) {
-      // If already in a room, show as a toast; otherwise use the lobby error slot.
       if (roomStateRef.current !== null) {
         toast.error(message);
       } else {
         setRoomError(message);
       }
-      setStarting(false); // re-enable the button on error
+      setStarting(false);
     }
 
-    function onRoomClosed({ reason: _reason, hostUsername }: { reason: string; hostUsername?: string }) {
-      // Resolve the host's name before clearing state.
+    function onRoomClosed({
+      hostUsername,
+    }: {
+      reason: string;
+      hostUsername?: string;
+    }) {
       const hostName =
         (hostUsername && hostUsername.trim()) ||
         roomStateRef.current?.hostUsername ||
         "The host";
       setRoomState(null);
-      setMatchData(null); // reset when room closes
+      setMatchData(null);
       setStarting(false);
       toast("Host left", {
         description: `${hostName} left the room`,
@@ -372,10 +481,9 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
       });
     }
 
-    // Server fires this when the match is ready — store the full payload.
     function onMatchStarting(data: MatchData) {
       setMatchData(data);
-      setStarting(false); // match confirmed, no longer pending
+      setStarting(false);
     }
 
     socket.on("connect", onConnect);
@@ -399,8 +507,7 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
       socket.off("room-closed", onRoomClosed);
       socket.off("match-starting", onMatchStarting);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [router]);
 
   // ── Disconnect socket when the user logs out ─────────────────────────────
   useEffect(() => {
@@ -419,7 +526,7 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
   const handleLogout = async () => {
     setLogoutLoading(true);
     const supabase = createClient();
-    await supabase.auth.signOut(); // triggers SIGNED_OUT → socket.disconnect()
+    await supabase.auth.signOut();
     router.push("/");
     router.refresh();
   };
@@ -451,33 +558,29 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
   const handleLeave = useCallback(() => {
     socket.emit("leave-room");
     setRoomState(null);
-    setMatchData(null); // reset when leaving
+    setMatchData(null);
     setStarting(false);
   }, []);
 
-  // Emit "start-match" — server validates host identity.
   const handleStart = useCallback(() => {
     setStarting(true);
     socket.emit("start-match");
-    // Safety net: if the server never responds, unlock the button after 15 s.
     if (startingTimeoutRef.current) clearTimeout(startingTimeoutRef.current);
     startingTimeoutRef.current = setTimeout(() => setStarting(false), 15_000);
   }, []);
 
   const inRoom = roomState !== null;
 
-  // Derive opponent username from room state (the other player).
+  // Derive opponent username for active match screen.
   const opponentUsername =
     roomState?.players.find((p) => p.username !== username)?.username ?? "Opponent";
 
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
-    <div className="flex flex-col min-h-full">
+    <div className="flex flex-col min-h-[100dvh] bg-background">
       <Toaster position="top-center" />
 
-      {/* While a match is active the MatchScreen renders its own full-page
-          layout with its own arena header, so we hide the lobby top bar and
-          welcome card entirely. The Toaster stays mounted above everything. */}
+      {/* Match in progress view */}
       {matchData ? (
         <MatchScreen
           matchData={matchData}
@@ -488,193 +591,331 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
           opponentUsername={opponentUsername}
           statusPill={<StatusPill status={connStatus} />}
         />
+      ) : inRoom ? (
+        /* Waiting room view */
+        <WaitingRoom
+          roomState={roomState}
+          username={username}
+          wins={wins}
+          losses={losses}
+          matchStarting={false}
+          starting={starting}
+          connStatus={connStatus}
+          logoutLoading={logoutLoading}
+          onLeave={handleLeave}
+          onStart={handleStart}
+          onLogout={handleLogout}
+        />
       ) : (
+        /* Main lobby view (3 columns desktop, 1 column mobile) */
         <>
-      {/* ── Top bar ─────────────────────────────────────────────────────── */}
-      <header className="flex items-center justify-between px-5 py-3.5 border-b border-border bg-card">
-        {/* Logo */}
-        <span
-          className={`${pressStart2P.className} text-sm uppercase text-foreground select-none tracking-tight leading-none`}
-        >
-          DCST Duel
-        </span>
+          {/* ── Arena Header ────────────────────────────────────────── */}
+          <ArenaHeader
+            rightContent={
+              <>
+                <StatusPill status={connStatus} />
+                <span className="text-xs text-muted-foreground hidden sm:inline font-mono">
+                  {username}
+                </span>
+                <Button
+                  variant="outline"
+                  onClick={handleLogout}
+                  disabled={logoutLoading}
+                  aria-label="Log out"
+                  className="cursor-pointer min-h-[44px] sm:min-h-0 text-xs font-semibold gap-1.5"
+                >
+                  <LogOut className="size-4 shrink-0" aria-hidden="true" />
+                  <span className="hidden sm:inline">
+                    {logoutLoading ? "Logging out…" : "Log out"}
+                  </span>
+                </Button>
+              </>
+            }
+          />
 
-        {/* Right side: status pill + username + logout */}
-        <div className="flex items-center gap-3">
-          <StatusPill status={connStatus} />
-          <span className="text-xs text-muted-foreground hidden sm:inline">
-            {username}
-          </span>
-          <Button
-            onClick={handleLogout}
-            variant="outline"
-            disabled={logoutLoading}
-            aria-label="Log out"
-            className="text-xs font-semibold gap-1.5 cursor-pointer"
-          >
-            <LogOut className="size-4 shrink-0" aria-hidden="true" />
-            <span className="hidden sm:inline">
-              {logoutLoading ? "Logging out…" : "Log out"}
-            </span>
-          </Button>
-        </div>
-      </header>
-
-      {/* ── Main content ────────────────────────────────────────────────── */}
-      <main className="flex flex-1 items-start justify-center px-5 pt-10 pb-10">
-        <div className="flex flex-col gap-5 w-full max-w-2xl">
-
-          {/* Welcome card */}
-          <Card className="border-border">
-            <div className="p-7 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-              <div className="flex flex-col gap-1">
-                <h1 className="font-semibold text-lg text-foreground leading-snug">
-                  Welcome, <span className="text-primary">{username}</span>
-                </h1>
-                <p className="text-sm text-muted-foreground">
-                  Ready to code? Create a room or join your friend.
-                </p>
+          {/* ── Main content area ───────────────────────────────────── */}
+          <main className="flex-1 min-h-0 flex flex-col p-4 sm:p-6 lg:p-8 w-full max-w-7xl mx-auto">
+            {/* Fatal error banner */}
+            {fatalMsg && (
+              <div
+                role="alert"
+                className="mb-5 flex items-center gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs sm:text-sm text-destructive"
+              >
+                <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
+                <span>{fatalMsg}</span>
               </div>
+            )}
 
-              {/* Stat boxes */}
-              <div className="flex gap-3 shrink-0">
-                <div className="flex flex-col items-center gap-1 rounded-lg border border-border bg-muted/30 px-5 py-3 min-w-[72px]">
-                  <span className="text-xs text-muted-foreground tracking-wider">
-                    Wins
-                  </span>
-                  <span className="font-mono font-bold text-xl text-success leading-none">
-                    {wins}
-                  </span>
-                </div>
-                <div className="flex flex-col items-center gap-1 rounded-lg border border-border bg-muted/30 px-5 py-3 min-w-[72px]">
-                  <span className="text-xs text-muted-foreground tracking-wider">
-                    Losses
-                  </span>
-                  <span className="font-mono font-bold text-xl text-destructive leading-none">
-                    {losses}
+            {/* 3-Column layout filling desktop width, stacked on mobile */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 flex-1 items-start">
+              {/* ── Left Column: Player card with avatar, name, and records ── */}
+              <div className="lg:col-span-3 xl:col-span-3 flex flex-col rounded-xl border border-border bg-card shadow-xs overflow-hidden">
+                <div className="flex items-center gap-2 px-4 py-3 bg-muted/50 border-b border-border">
+                  <span
+                    className="size-2 rounded-full bg-primary"
+                    aria-hidden="true"
+                  />
+                  <span className="font-mono text-xs font-semibold text-foreground">
+                    Player Profile
                   </span>
                 </div>
-              </div>
-            </div>
-          </Card>
 
-          {/* Fatal connection error */}
-          {fatalMsg && (
-            <p className="text-xs text-destructive text-center">{fatalMsg}</p>
-          )}
-
-          {/* Match screen, waiting room, or action cards */}
-          {inRoom ? (
-            matchData ? null : ( // matchData branch handled above
-              <WaitingRoom roomState={roomState} username={username} matchStarting={false} starting={starting} onLeave={handleLeave} onStart={handleStart} />
-            )
-          ) : (
-            <div className="flex flex-col sm:flex-row gap-5 items-stretch">
-
-              {/* Create Room card */}
-              <Card className="flex-1 border-border flex flex-col">
-                <div className={CARD_INNER}>
-                  <Plus className="size-6 text-primary" aria-hidden="true" />
-                  <div className="flex flex-col gap-1">
-                    <h2 className="font-semibold text-base text-foreground">
-                      Create a room
-                    </h2>
-                    <p className="text-sm text-muted-foreground leading-relaxed">
-                      Get a code and share it with a friend.
-                    </p>
-                  </div>
-                  <div className="mt-auto flex flex-col gap-2">
-                    <Button
-                      onClick={handleCreate}
-                      disabled={connStatus !== "connected"}
-                      className="w-full text-sm cursor-pointer"
-                    >
-                      Create room
-                    </Button>
-                  </div>
-                </div>
-              </Card>
-
-              {/* Join Room card */}
-              <Card className="flex-1 border-border flex flex-col">
-                <div className={CARD_INNER}>
-                  <Users className="size-6 text-primary" aria-hidden="true" />
-                  <h2 className="font-semibold text-base text-foreground">
-                    Join a room
-                  </h2>
-
-                  <form
-                    onSubmit={handleJoin}
-                    noValidate
-                    className="mt-auto flex flex-col gap-3"
+                <div className="p-5 sm:p-6 flex flex-col items-center text-center">
+                  <div
+                    className="size-16 sm:size-20 rounded-full flex items-center justify-center
+                               font-mono font-bold text-xl sm:text-2xl shrink-0 border border-primary/60
+                               text-primary-foreground select-none shadow-xs"
+                    style={{
+                      background:
+                        "linear-gradient(135deg, var(--primary), color-mix(in oklch, var(--primary) 65%, black))",
+                    }}
+                    aria-hidden="true"
                   >
-                    <div className="flex flex-col gap-1.5">
-                      <Label
-                        htmlFor="room-code"
-                        className="text-sm font-medium text-muted-foreground"
-                      >
-                        Room code
-                      </Label>
+                    {initials(username)}
+                  </div>
 
-                      {/* Input with Hash icon + thin divider */}
-                      <div className="relative">
-                        <span className="pointer-events-none absolute left-0 inset-y-0 flex items-center pl-3">
-                          <Hash
-                            className="size-[15px] text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                          <span
-                            aria-hidden="true"
-                            className="ml-2.5 inline-block h-4 w-px bg-border opacity-60"
-                          />
-                        </span>
-                        <Input
-                          id="room-code"
-                          type="text"
-                          placeholder="ABC123"
-                          value={code}
-                          onChange={(e) => {
-                            const v = e.target.value
-                              .replace(/[^a-zA-Z0-9]/g, "")
-                              .toUpperCase()
-                              .slice(0, 6);
-                            setCode(v);
-                            setJoinError(null);
-                            setRoomError(null);
-                          }}
-                          maxLength={6}
-                          autoComplete="off"
-                          autoCapitalize="characters"
-                          spellCheck={false}
-                          className="pl-[2.75rem] font-mono text-sm tracking-widest"
-                        />
+                  <h2 className="font-bold text-base sm:text-lg text-foreground truncate mt-3 w-full">
+                    {username}
+                  </h2>
+                  <span className="text-xs text-muted-foreground mt-0.5">
+                    Duel Challenger
+                  </span>
+
+                  {/* Wins and Losses stats */}
+                  <div className="grid grid-cols-2 gap-3 w-full mt-5">
+                    <div className="flex flex-col items-center gap-1 rounded-lg border border-border bg-card/60 p-3 shadow-xs">
+                      <span className="font-mono text-xs text-muted-foreground font-medium">
+                        Wins
+                      </span>
+                      <span className="font-mono font-bold text-xl text-success leading-none">
+                        {wins}
+                      </span>
+                    </div>
+                    <div className="flex flex-col items-center gap-1 rounded-lg border border-border bg-card/60 p-3 shadow-xs">
+                      <span className="font-mono text-xs text-muted-foreground font-medium">
+                        Losses
+                      </span>
+                      <span className="font-mono font-bold text-xl text-destructive leading-none">
+                        {losses}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* ── Center Column: Create Room and Join Room cards ── */}
+              <div className="lg:col-span-6 xl:col-span-6 flex flex-col gap-5 sm:gap-6">
+                {/* Create a room card */}
+                <div className="flex flex-col rounded-xl border border-border bg-card shadow-xs overflow-hidden">
+                  <div className="flex items-center gap-2 px-4 py-3 bg-muted/50 border-b border-border">
+                    <span
+                      className="size-2 rounded-full bg-primary"
+                      aria-hidden="true"
+                    />
+                    <span className="font-mono text-xs font-semibold text-foreground">
+                      Create Room
+                    </span>
+                  </div>
+
+                  <div className="p-5 sm:p-6 flex flex-col gap-4">
+                    <div className="flex items-start gap-3.5">
+                      <div className="p-2.5 rounded-lg bg-primary/10 border border-primary/25 text-primary shrink-0">
+                        <Plus className="size-5" aria-hidden="true" />
                       </div>
-
-                      {/* Fixed-height error slot — shows validation or server error */}
-                      <p
-                        role="alert"
-                        aria-live="polite"
-                        className="h-5 text-xs text-destructive leading-5"
-                      >
-                        {joinError ?? roomError ?? ""}
-                      </p>
+                      <div className="flex flex-col gap-1 min-w-0">
+                        <h2 className="font-semibold text-base sm:text-lg text-foreground">
+                          Create a room
+                        </h2>
+                        <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                          Get a code and share it with a friend.
+                        </p>
+                      </div>
                     </div>
 
-                    <Button
-                      type="submit"
-                      disabled={connStatus !== "connected"}
-                      className="w-full text-sm cursor-pointer"
-                    >
-                      Join room
-                    </Button>
-                  </form>
+                    <div className="pt-2">
+                      <Button
+                        onClick={handleCreate}
+                        disabled={connStatus !== "connected"}
+                        className="w-full min-h-[44px] text-sm font-semibold cursor-pointer bg-primary text-primary-foreground hover:bg-primary/90 shadow-xs"
+                      >
+                        Create room
+                      </Button>
+                    </div>
+                  </div>
                 </div>
-              </Card>
 
+                {/* Join a room card */}
+                <div className="flex flex-col rounded-xl border border-border bg-card shadow-xs overflow-hidden">
+                  <div className="flex items-center gap-2 px-4 py-3 bg-muted/50 border-b border-border">
+                    <span
+                      className="size-2 rounded-full bg-primary"
+                      aria-hidden="true"
+                    />
+                    <span className="font-mono text-xs font-semibold text-foreground">
+                      Join Room
+                    </span>
+                  </div>
+
+                  <div className="p-5 sm:p-6 flex flex-col gap-4">
+                    <div className="flex items-start gap-3.5">
+                      <div className="p-2.5 rounded-lg bg-primary/10 border border-primary/25 text-primary shrink-0">
+                        <Users className="size-5" aria-hidden="true" />
+                      </div>
+                      <div className="flex flex-col gap-1 min-w-0">
+                        <h2 className="font-semibold text-base sm:text-lg text-foreground">
+                          Join a room
+                        </h2>
+                        <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                          Enter a room code to face an opponent.
+                        </p>
+                      </div>
+                    </div>
+
+                    <form
+                      onSubmit={handleJoin}
+                      noValidate
+                      className="flex flex-col gap-3 pt-1"
+                    >
+                      <div className="flex flex-col gap-1.5">
+                        <Label
+                          htmlFor="room-code"
+                          className="text-xs sm:text-sm font-medium text-muted-foreground"
+                        >
+                          Room code
+                        </Label>
+
+                        {/* Input with Hash icon and divider */}
+                        <div className="relative">
+                          <span className="pointer-events-none absolute left-0 inset-y-0 flex items-center pl-3">
+                            <Hash
+                              className="size-4 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                            <span
+                              aria-hidden="true"
+                              className="ml-2.5 inline-block h-4 w-px bg-border opacity-60"
+                            />
+                          </span>
+                          <Input
+                            id="room-code"
+                            type="text"
+                            placeholder="ABC123"
+                            value={code}
+                            onChange={(e) => {
+                              const v = e.target.value
+                                .replace(/[^a-zA-Z0-9]/g, "")
+                                .toUpperCase()
+                                .slice(0, 6);
+                              setCode(v);
+                              setJoinError(null);
+                              setRoomError(null);
+                            }}
+                            maxLength={6}
+                            autoComplete="off"
+                            autoCapitalize="characters"
+                            spellCheck={false}
+                            className="pl-[2.75rem] font-mono text-sm tracking-widest min-h-[44px] bg-background border-border"
+                          />
+                        </div>
+
+                        {/* Error slot */}
+                        <p
+                          role="alert"
+                          aria-live="polite"
+                          className="min-h-5 text-xs text-destructive leading-5"
+                        >
+                          {joinError ?? roomError ?? ""}
+                        </p>
+                      </div>
+
+                      <Button
+                        type="submit"
+                        disabled={connStatus !== "connected"}
+                        className="w-full min-h-[44px] text-sm font-semibold cursor-pointer bg-primary text-primary-foreground hover:bg-primary/90 shadow-xs"
+                      >
+                        Join room
+                      </Button>
+                    </form>
+                  </div>
+                </div>
+              </div>
+
+              {/* ── Right Column: How a duel works card ── */}
+              <div className="lg:col-span-3 xl:col-span-3 flex flex-col rounded-xl border border-border bg-card shadow-xs overflow-hidden">
+                <div className="flex items-center gap-2 px-4 py-3 bg-muted/50 border-b border-border">
+                  <span
+                    className="size-2 rounded-full bg-primary"
+                    aria-hidden="true"
+                  />
+                  <span className="font-mono text-xs font-semibold text-foreground">
+                    How It Works
+                  </span>
+                </div>
+
+                <div className="p-5 sm:p-6 flex flex-col gap-4">
+                  <h2 className="font-semibold text-base sm:text-lg text-foreground">
+                    How a duel works
+                  </h2>
+
+                  <div className="flex flex-col gap-3">
+                    {/* Step 1 */}
+                    <div className="flex items-start gap-3 rounded-lg border border-border bg-card/60 p-3 shadow-xs">
+                      <span
+                        className="size-6 rounded-full bg-primary/10 border border-primary/25 text-primary
+                                   font-mono text-xs font-bold flex items-center justify-center shrink-0 mt-0.5"
+                      >
+                        1
+                      </span>
+                      <div className="flex flex-col min-w-0">
+                        <span className="font-semibold text-xs sm:text-sm text-foreground">
+                          Create or join a room.
+                        </span>
+                        <span className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+                          Start a new match room or join with a 6-character code.
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Step 2 */}
+                    <div className="flex items-start gap-3 rounded-lg border border-border bg-card/60 p-3 shadow-xs">
+                      <span
+                        className="size-6 rounded-full bg-primary/10 border border-primary/25 text-primary
+                                   font-mono text-xs font-bold flex items-center justify-center shrink-0 mt-0.5"
+                      >
+                        2
+                      </span>
+                      <div className="flex flex-col min-w-0">
+                        <span className="font-semibold text-xs sm:text-sm text-foreground">
+                          Face your opponent.
+                        </span>
+                        <span className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+                          Enter the arena and get ready for simultaneous battle.
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Step 3 */}
+                    <div className="flex items-start gap-3 rounded-lg border border-border bg-card/60 p-3 shadow-xs">
+                      <span
+                        className="size-6 rounded-full bg-primary/10 border border-primary/25 text-primary
+                                   font-mono text-xs font-bold flex items-center justify-center shrink-0 mt-0.5"
+                      >
+                        3
+                      </span>
+                      <div className="flex flex-col min-w-0">
+                        <span className="font-semibold text-xs sm:text-sm text-foreground">
+                          Solve the problem in 15 minutes.
+                        </span>
+                        <span className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+                          Write and test your solution before the countdown ends.
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
-          )}
-        </div>
-      </main>
+          </main>
         </>
       )}
     </div>
