@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import {
   Timer,
   LogOut,
@@ -9,9 +9,13 @@ import {
   Terminal,
   FlaskConical,
   Play,
+  Loader2,
+  AlertCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { pressStart2P } from "@/lib/fonts";
+import { socket } from "@/lib/socket";
+import { CodeEditor, type LanguageId } from "@/components/code-editor";
 
 // Shape of what the server sends in "match-starting".
 export interface MatchData {
@@ -107,11 +111,95 @@ function MarkdownRenderer({ content }: { content: string }) {
 
 // ── Language tab list ─────────────────────────────────────────────────────
 const LANGUAGES = [
-  { id: "c",    label: "C",      Icon: Code2 },
-  { id: "cpp",  label: "C++",    Icon: Code2 },
-  { id: "java", label: "Java",   Icon: FileText },
-  { id: "py",   label: "Python", Icon: FlaskConical },
+  { id: "c" as LanguageId,      label: "C",      Icon: Code2 },
+  { id: "cpp" as LanguageId,    label: "C++",    Icon: Code2 },
+  { id: "java" as LanguageId,   label: "Java",   Icon: FileText },
+  { id: "python" as LanguageId, label: "Python", Icon: FlaskConical },
 ] as const;
+
+// Starter templates for each language reading from stdin and printing to stdout.
+const INITIAL_TEMPLATES: Record<LanguageId, string> = {
+  c: `#include <stdio.h>
+
+int main() {
+    // Read from standard input and print to standard output
+    return 0;
+}
+`,
+  cpp: `#include <iostream>
+
+using namespace std;
+
+int main() {
+    // Read from standard input and print to standard output
+    return 0;
+}
+`,
+  java: `import java.util.Scanner;
+
+public class Main {
+    public static void main(String[] args) {
+        Scanner scanner = new Scanner(System.in);
+        // Read from standard input and print to standard output
+    }
+}
+`,
+  python: `# Read from standard input and print to standard output
+`,
+};
+
+// Shape of submission result delivered by the socket.
+export interface SubmissionResult {
+  status: string;
+  passedTests: number;
+  totalTests: number;
+  message?: string;
+}
+
+// Stored submission record with local timestamp.
+export interface SubmissionHistoryItem extends SubmissionResult {
+  id: string;
+  timestamp: string;
+}
+
+// Convert status id to human-friendly text.
+function formatStatusTitle(status: string): string {
+  switch (status.toLowerCase()) {
+    case "accepted":
+      return "Accepted";
+    case "wrong_answer":
+    case "wrong-answer":
+    case "wrong answer":
+      return "Wrong answer";
+    case "compile_error":
+    case "compile-error":
+    case "compile error":
+      return "Compile error";
+    case "runtime_error":
+    case "runtime-error":
+    case "runtime error":
+      return "Runtime error";
+    case "time_limit":
+    case "time-limit":
+    case "time_limit_exceeded":
+    case "time limit exceeded":
+      return "Time limit";
+    default:
+      return status.replace(/[_-]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+}
+
+// Text color class based on submission status.
+function getStatusColorClass(status: string): string {
+  const s = status.toLowerCase();
+  if (s === "accepted") {
+    return "text-success";
+  }
+  if (s.includes("time") || s.includes("limit") || s.includes("warning")) {
+    return "text-warning";
+  }
+  return "text-destructive";
+}
 
 // ── Problem tab list ──────────────────────────────────────────────────────
 type ProblemTab = "problem" | "samples";
@@ -179,6 +267,102 @@ export function MatchScreen({
   // ── Local UI state ────────────────────────────────────────────────────
   const [problemTab, setProblemTab] = useState<ProblemTab>("problem");
   const [resultsTab, setResultsTab] = useState<ResultsTab>("results");
+
+  // Code editor & submission state
+  const [selectedLanguage, setSelectedLanguage] = useState<LanguageId>("cpp");
+  const [codes, setCodes] = useState<Record<LanguageId, string>>(INITIAL_TEMPLATES);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [serverTimeoutError, setServerTimeoutError] = useState<string | null>(null);
+  const [latestResult, setLatestResult] = useState<SubmissionHistoryItem | null>(null);
+  const [submissionHistory, setSubmissionHistory] = useState<SubmissionHistoryItem[]>([]);
+  const submitTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+
+  const currentCode = codes[selectedLanguage];
+  const isCodeEmpty = currentCode.trim().length === 0;
+  const isSubmitDisabled = timesUp || isCodeEmpty || isSubmitting;
+
+  // Update current language's code without affecting other languages.
+  const handleCodeChange = (newCode: string) => {
+    setCodes((prev) => ({
+      ...prev,
+      [selectedLanguage]: newCode,
+    }));
+  };
+
+  // Submit code to server over socket.
+  const handleSubmit = () => {
+    if (isSubmitDisabled) return;
+    setIsSubmitting(true);
+    setServerTimeoutError(null);
+
+    socket.emit("submit-code", {
+      language: selectedLanguage,
+      code: currentCode,
+    });
+
+    if (submitTimeoutRef.current) {
+      clearTimeout(submitTimeoutRef.current);
+    }
+
+    // Safety timeout: stop spinner if server doesn't respond within 20s.
+    submitTimeoutRef.current = setTimeout(() => {
+      setIsSubmitting(false);
+      setServerTimeoutError("No response from the server. Try again.");
+    }, 20000);
+  };
+
+  // Listen for socket events related to submissions.
+  useEffect(() => {
+    const onSubmissionResult = (data: SubmissionResult) => {
+      setIsSubmitting(false);
+      setServerTimeoutError(null);
+      if (submitTimeoutRef.current) {
+        clearTimeout(submitTimeoutRef.current);
+        submitTimeoutRef.current = null;
+      }
+
+      const now = new Date();
+      const timeString = now.toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+
+      const newItem: SubmissionHistoryItem = {
+        id: `${Date.now()}-${Math.random()}`,
+        status: data.status,
+        passedTests: Number(data.passedTests) || 0,
+        totalTests: Number(data.totalTests) || 0,
+        message: data.message,
+        timestamp: timeString,
+      };
+
+      setLatestResult(newItem);
+      setSubmissionHistory((prev) => [newItem, ...prev]);
+      setResultsTab("results");
+    };
+
+    const onRoomError = () => {
+      // Stop the spinner if room error occurs while waiting.
+      setIsSubmitting(false);
+      if (submitTimeoutRef.current) {
+        clearTimeout(submitTimeoutRef.current);
+        submitTimeoutRef.current = null;
+      }
+    };
+
+    socket.on("submission-result", onSubmissionResult);
+    socket.on("room-error", onRoomError);
+
+    return () => {
+      socket.off("submission-result", onSubmissionResult);
+      socket.off("room-error", onRoomError);
+      if (submitTimeoutRef.current) {
+        clearTimeout(submitTimeoutRef.current);
+        submitTimeoutRef.current = null;
+      }
+    };
+  }, []);
 
   // ─────────────────────────────────────────────────────────────────────
   return (
@@ -552,27 +736,26 @@ export function MatchScreen({
           >
             {/* Language tab bar + Submit button */}
             <div className="shrink-0 flex items-center border-b border-border">
-              {/* Language tabs with C++ highlighted */}
+              {/* Language tabs */}
               <div className="flex overflow-x-auto min-w-0 flex-1 scrollbar-none">
                 {LANGUAGES.map(({ id, label, Icon }) => {
-                  const isHighlighted = id === "cpp";
+                  const isActive = id === selectedLanguage;
                   return (
                     <button
                       key={id}
                       type="button"
-                      disabled
-                      title="Coming soon"
+                      onClick={() => setSelectedLanguage(id)}
                       className={[
-                        "relative flex items-center gap-1.5 px-3.5 min-h-[44px] font-mono text-xs font-medium whitespace-nowrap cursor-not-allowed select-none transition-colors",
-                        isHighlighted
+                        "relative flex items-center gap-1.5 px-3.5 min-h-[44px] font-mono text-xs font-medium whitespace-nowrap cursor-pointer select-none transition-colors",
+                        isActive
                           ? "text-foreground font-semibold bg-muted/40"
-                          : "text-muted-foreground/60 opacity-60 hover:text-muted-foreground",
+                          : "text-muted-foreground hover:text-foreground/80",
                       ].join(" ")}
                     >
                       <Icon className="size-3.5 shrink-0" aria-hidden="true" />
                       {label}
-                      {/* Active indicator on highlighted C++ tab */}
-                      {isHighlighted && (
+                      {/* Active indicator */}
+                      {isActive && (
                         <span
                           aria-hidden="true"
                           className="absolute inset-x-2 bottom-0 h-[2px] rounded-full bg-primary"
@@ -583,48 +766,66 @@ export function MatchScreen({
                 })}
               </div>
 
+              {/* Character counter (shown only when >= 90% of limit) */}
+              {currentCode.length >= 18000 && (
+                <div className="px-2 shrink-0">
+                  <span
+                    className={[
+                      "font-mono text-[11px] tabular-nums select-none px-2 py-0.5 rounded border",
+                      currentCode.length >= 20000
+                        ? "text-destructive border-destructive/40 bg-destructive/10 font-bold"
+                        : "text-warning border-warning/40 bg-warning/10 font-medium",
+                    ].join(" ")}
+                    title={`Character limit: ${currentCode.length.toLocaleString()} of 20,000`}
+                  >
+                    {currentCode.length.toLocaleString()} / 20,000
+                  </span>
+                </div>
+              )}
+
               {/* Vertical divider */}
               <span
                 aria-hidden="true"
                 className="h-5 w-px bg-border opacity-60 mx-1 shrink-0"
               />
 
-              {/* Submit button — visible indigo, slightly dimmed */}
+              {/* Submit button */}
               <div className="px-2.5 shrink-0">
                 <Button
-                  disabled
-                  title="Coming soon"
-                  className="h-8 px-4 cursor-not-allowed gap-1.5 font-semibold text-xs bg-primary text-primary-foreground opacity-85 hover:bg-primary shadow-xs"
+                  type="button"
+                  disabled={isSubmitDisabled}
+                  onClick={handleSubmit}
+                  className={[
+                    "h-8 px-3.5 gap-1.5 font-semibold text-xs bg-primary text-primary-foreground shadow-xs shrink-0 transition-opacity",
+                    isSubmitDisabled
+                      ? "opacity-50 cursor-not-allowed"
+                      : "cursor-pointer hover:bg-primary/90",
+                  ].join(" ")}
                 >
-                  <Play className="size-3.5 shrink-0 fill-current" aria-hidden="true" />
-                  Submit
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+                      <span>Submitting…</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="size-3.5 shrink-0 fill-current" aria-hidden="true" />
+                      <span>Submit</span>
+                    </>
+                  )}
                 </Button>
               </div>
             </div>
 
-            {/* Editor body with line numbers */}
-            <div className="flex-1 min-h-[200px] lg:min-h-0 overflow-auto bg-background flex">
-              {/* Line numbers column */}
-              <div
-                className="flex flex-col items-end px-3 py-4 select-none shrink-0 border-r border-border bg-muted/10"
-                aria-hidden="true"
-              >
-                {Array.from({ length: 9 }, (_, i) => (
-                  <span
-                    key={i}
-                    className="font-mono text-xs text-muted-foreground leading-6"
-                  >
-                    {i + 1}
-                  </span>
-                ))}
-              </div>
-
-              {/* Code area placeholder */}
-              <div className="flex-1 px-4 py-4 flex items-start">
-                <p className="font-mono text-sm text-muted-foreground leading-6">
-                  Code editor coming next
-                </p>
-              </div>
+            {/* Real CodeMirror Editor */}
+            <div className="flex-1 min-h-[250px] lg:min-h-0 overflow-hidden bg-background relative flex">
+              <CodeEditor
+                language={selectedLanguage}
+                value={currentCode}
+                onChange={handleCodeChange}
+                maxCharacters={20000}
+                readOnly={timesUp}
+              />
             </div>
           </div>
 
@@ -666,12 +867,107 @@ export function MatchScreen({
               ))}
             </div>
 
-            {/* Empty state for both tabs */}
-            <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 sm:py-4 flex items-center justify-center">
-              <p className="text-sm text-muted-foreground text-center">
-                Submit your code to see results here.
-              </p>
-            </div>
+            {/* Results Tab Content */}
+            {resultsTab === "results" && (
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-3">
+                {/* 20-second safety timeout message */}
+                {serverTimeoutError && (
+                  <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive flex items-center gap-2">
+                    <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+                    <span className="font-medium">{serverTimeoutError}</span>
+                  </div>
+                )}
+
+                {/* Latest Submission Result */}
+                {latestResult ? (
+                  <div className="flex flex-col gap-3">
+                    <div className="flex items-center justify-between pb-2 border-b border-border/60">
+                      <div className="flex items-center gap-2">
+                        {latestResult.status.toLowerCase() === "accepted" ? (
+                          <span className="font-bold text-base text-success">
+                            Accepted
+                          </span>
+                        ) : (
+                          <span className={`font-bold text-base ${getStatusColorClass(latestResult.status)}`}>
+                            {formatStatusTitle(latestResult.status)}
+                          </span>
+                        )}
+                        <span className="text-xs text-muted-foreground">
+                          · {latestResult.passedTests} of {latestResult.totalTests} tests passed
+                        </span>
+                      </div>
+                      <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                        {latestResult.timestamp}
+                      </span>
+                    </div>
+
+                    {/* Compile error message */}
+                    {latestResult.status.toLowerCase() === "compile_error" && latestResult.message && (
+                      <div className="flex flex-col gap-1.5">
+                        <span className="font-mono text-xs font-medium text-muted-foreground">
+                          Compiler Output
+                        </span>
+                        <div className="rounded-lg border border-border bg-muted/50 p-3 max-h-36 overflow-auto">
+                          <pre className="font-mono text-xs text-foreground whitespace-pre-wrap break-words leading-relaxed">
+                            {latestResult.message}
+                          </pre>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Submission History */}
+                    {submissionHistory.length > 0 && (
+                      <div className="flex flex-col gap-1.5 mt-1">
+                        <span className="font-mono text-xs font-medium text-muted-foreground">
+                          Match Submissions ({submissionHistory.length})
+                        </span>
+                        <div className="flex flex-col divide-y divide-border/60 rounded-lg border border-border bg-card/60 overflow-hidden">
+                          {submissionHistory.map((sub) => {
+                            const isAcc = sub.status.toLowerCase() === "accepted";
+                            const color = isAcc
+                              ? "text-success"
+                              : getStatusColorClass(sub.status);
+                            return (
+                              <div
+                                key={sub.id}
+                                className="flex items-center justify-between px-3 py-2 text-xs font-mono"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-[11px] text-muted-foreground tabular-nums">
+                                    {sub.timestamp}
+                                  </span>
+                                  <span className={`font-semibold ${color}`}>
+                                    {formatStatusTitle(sub.status)}
+                                  </span>
+                                </div>
+                                <span className="text-muted-foreground tabular-nums">
+                                  {sub.passedTests}/{sub.totalTests}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : !serverTimeoutError ? (
+                  <div className="flex-1 min-h-[80px] flex items-center justify-center">
+                    <p className="text-sm text-muted-foreground text-center">
+                      Submit your code to see results here.
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+            )}
+
+            {/* Console tab */}
+            {resultsTab === "console" && (
+              <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 sm:py-4 flex items-center justify-center">
+                <p className="text-sm text-muted-foreground text-center">
+                  Console output is not available yet.
+                </p>
+              </div>
+            )}
           </div>
 
         </section>
