@@ -10,6 +10,7 @@ import {
   getRoomByUserId,
 } from "./rooms";
 import { handleStartMatch } from "./match";
+import { handleSubmitCode } from "./submit";
 
 const app = express();
 
@@ -59,6 +60,7 @@ io.on("connection", (socket) => {
       eventName === "join-room" ||
       eventName === "leave-room" ||
       eventName === "start-match" ||
+      eventName === "submit-code" ||
       eventName === "disconnect" ||
       eventName === "disconnecting"
     ) {
@@ -88,7 +90,22 @@ io.on("connection", (socket) => {
 
   // Host starts the match
   socket.on("start-match", () => {
-    handleStartMatch(io, socket);
+    handleStartMatch(io, socket).catch((err) =>
+      console.error(
+        "start-match failed:",
+        err instanceof Error ? err.message : String(err)
+      )
+    );
+  });
+
+  // Client submits code for evaluation
+  socket.on("submit-code", (payload) => {
+    handleSubmitCode(io, socket, payload).catch((err) =>
+      console.error(
+        "submit-code failed:",
+        err instanceof Error ? err.message : String(err)
+      )
+    );
   });
 
   // Handle client disconnect (same cleanup as leave-room)

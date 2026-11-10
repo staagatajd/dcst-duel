@@ -1,0 +1,252 @@
+import { Server, Socket } from "socket.io";
+import { getRoomByUserId, rooms } from "./rooms";
+import { supabaseAdmin } from "./db";
+import {
+  judgeSubmission,
+  JudgeResult,
+  JudgeTest,
+  SubmissionLanguage,
+} from "./judge";
+
+// In-memory state:
+// User IDs currently having a submission judged
+const inFlightSubmissions = new Set<string>();
+
+// User ID -> timestamp of their last submission attempt
+const lastSubmissionTimes = new Map<string, number>();
+
+// `${matchId}:${userId}` -> number of submissions made during the match
+const submissionCounts = new Map<string, number>();
+
+const VALID_LANGUAGES = new Set<SubmissionLanguage>([
+  "c",
+  "cpp",
+  "java",
+  "python",
+]);
+
+interface SubmissionPayload {
+  language: SubmissionLanguage;
+  code: string;
+}
+
+function isValidPayload(payload: unknown): payload is SubmissionPayload {
+  if (
+    typeof payload !== "object" ||
+    payload === null ||
+    Array.isArray(payload)
+  ) {
+    return false;
+  }
+
+  const { language, code } = payload as {
+    language?: unknown;
+    code?: unknown;
+  };
+
+  if (
+    typeof language !== "string" ||
+    !VALID_LANGUAGES.has(language as SubmissionLanguage)
+  ) {
+    return false;
+  }
+
+  if (
+    typeof code !== "string" ||
+    code.length > 20000 ||
+    code.trim().length === 0
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+export async function handleSubmitCode(
+  io: Server,
+  socket: Socket,
+  payload: unknown
+): Promise<void> {
+  // 1. Payload validation
+  if (!isValidPayload(payload)) {
+    socket.emit("room-error", "Invalid submission");
+    return;
+  }
+
+  const { language, code } = payload;
+
+  // 2. Sender must be in a room (using socket.data.userId only)
+  const userId = socket.data.userId as string | undefined;
+  if (!userId) {
+    socket.emit("room-error", "You are not in a room");
+    return;
+  }
+
+  const room = getRoomByUserId(userId);
+  if (!room) {
+    socket.emit("room-error", "You are not in a room");
+    return;
+  }
+
+  // 3. Room status check
+  if (
+    room.status !== "playing" ||
+    !room.matchId ||
+    !room.problemId ||
+    room.endsAt === undefined
+  ) {
+    socket.emit("room-error", "No match is running");
+    return;
+  }
+
+  // 4. Server clock time check
+  if (Date.now() >= room.endsAt) {
+    socket.emit("room-error", "Time is up");
+    return;
+  }
+
+  // 5. One at a time per player
+  if (inFlightSubmissions.has(userId)) {
+    socket.emit("room-error", "Your last submission is still being judged");
+    return;
+  }
+
+  // 6. Cooldown and per-match submission limit
+  const now = Date.now();
+  const lastTime = lastSubmissionTimes.get(userId);
+  if (lastTime !== undefined && now - lastTime < 3000) {
+    socket.emit("room-error", "Please wait a few seconds");
+    return;
+  }
+
+  const matchId = room.matchId;
+  const problemId = room.problemId;
+  const matchUserKey = `${matchId}:${userId}`;
+  const submissionCount = submissionCounts.get(matchUserKey) ?? 0;
+  if (submissionCount >= 30) {
+    socket.emit("room-error", "Submission limit reached");
+    return;
+  }
+
+  inFlightSubmissions.add(userId);
+  lastSubmissionTimes.set(userId, now);
+  submissionCounts.set(matchUserKey, submissionCount + 1);
+
+  try {
+    // 7. Load tests and time limit from the database
+    let testCasesRes;
+    let problemRes;
+    try {
+      [testCasesRes, problemRes] = await Promise.all([
+        supabaseAdmin
+          .from("problem_test_cases")
+          .select("input, expected_output, is_sample")
+          .eq("problem_id", problemId),
+        supabaseAdmin
+          .from("problems")
+          .select("time_limit_ms")
+          .eq("id", problemId)
+          .single(),
+      ]);
+    } catch (dbErr: unknown) {
+      submissionCounts.set(matchUserKey, submissionCount);
+      const errorMessage =
+        dbErr instanceof Error ? dbErr.message : String(dbErr);
+      console.error("Database query error:", errorMessage);
+      socket.emit("room-error", "Could not judge your code");
+      return;
+    }
+
+    if (
+      testCasesRes.error ||
+      problemRes.error ||
+      !testCasesRes.data ||
+      testCasesRes.data.length === 0 ||
+      !problemRes.data ||
+      typeof problemRes.data.time_limit_ms !== "number"
+    ) {
+      submissionCounts.set(matchUserKey, submissionCount);
+      socket.emit("room-error", "Could not judge your code");
+      return;
+    }
+
+    const tests: JudgeTest[] = (
+      testCasesRes.data as {
+        input: string;
+        expected_output: string;
+        is_sample: boolean;
+      }[]
+    ).map((tc) => ({
+      input: tc.input,
+      expectedOutput: tc.expected_output,
+    }));
+    const timeLimitMs = problemRes.data.time_limit_ms;
+
+    // 8. Call Judge0
+    let judgeResult: JudgeResult;
+    try {
+      judgeResult = await judgeSubmission(language, code, tests, timeLimitMs);
+    } catch (err: unknown) {
+      submissionCounts.set(matchUserKey, submissionCount);
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      console.error("Judge submission error:", errorMessage);
+      socket.emit("room-error", "The judge is unavailable. Try again.");
+      return;
+    }
+
+    // 9. Verify room state is unchanged after await
+    if (
+      rooms.get(room.roomCode) !== room ||
+      room.matchId !== matchId ||
+      room.status !== "playing"
+    ) {
+      submissionCounts.set(matchUserKey, submissionCount);
+      return;
+    }
+
+    // 10. Save submission row in the database
+    const { error: insertError } = await supabaseAdmin
+      .from("submissions")
+      .insert({
+        match_id: room.matchId,
+        player_id: socket.data.userId,
+        language,
+        source_code: code,
+        passed_tests: judgeResult.passedTests,
+        total_tests: judgeResult.totalTests,
+        status: judgeResult.status,
+      });
+
+    if (insertError) {
+      console.error("Failed to save submission:", insertError.message);
+    }
+
+    // 11. Send result to sender only
+    const resultPayload: {
+      status: string;
+      passedTests: number;
+      totalTests: number;
+      message?: string;
+    } = {
+      status: judgeResult.status,
+      passedTests: judgeResult.passedTests,
+      totalTests: judgeResult.totalTests,
+    };
+
+    if (judgeResult.status === "compile_error") {
+      resultPayload.message = judgeResult.message ?? "";
+    }
+
+    socket.emit("submission-result", resultPayload);
+
+    // 12. TODO: winner logic goes here (a later step)
+  } catch (err: unknown) {
+    submissionCounts.set(matchUserKey, submissionCount);
+    const errorMessage =
+      err instanceof Error ? err.message : String(err);
+    console.error("Unexpected submit error:", errorMessage);
+    socket.emit("room-error", "Could not judge your code");
+  } finally {
+    inFlightSubmissions.delete(userId);
+  }
+}

@@ -16,6 +16,7 @@ export interface Room {
   status: RoomStatus;
   matchId?: string;
   problemId?: string;
+  endsAt?: number;
 }
 
 export interface PublicRoomState {

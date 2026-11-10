@@ -177,6 +177,7 @@ export async function handleStartMatch(
 
     room.problemId = problemId;
     room.matchId = match.id as string;
+    room.endsAt = endsAt;
     io.to(room.roomCode).emit("match-starting", {
       roomCode: room.roomCode,
       problem,
