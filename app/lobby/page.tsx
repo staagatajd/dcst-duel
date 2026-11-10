@@ -25,10 +25,10 @@ export default async function LobbyPage() {
     redirect("/");
   }
 
-  // Read username, wins, and losses from the profiles table for this user.
+  // Read username, wins, losses, and rating from the profiles table for this user.
   const { data: profile } = await supabase
     .from("profiles")
-    .select("username, wins, losses")
+    .select("username, wins, losses, rating")
     .eq("id", user.id)
     .single();
 
@@ -37,7 +37,15 @@ export default async function LobbyPage() {
     profile?.username || user.user_metadata?.username || "Player";
   const wins = profile?.wins ?? 0;
   const losses = profile?.losses ?? 0;
+  const rating = profile?.rating ?? 1000;
 
   // LobbyUI renders the full page including the top bar with status pill.
-  return <LobbyUI username={username} wins={wins} losses={losses} />;
+  return (
+    <LobbyUI
+      username={username}
+      wins={wins}
+      losses={losses}
+      rating={rating}
+    />
+  );
 }

@@ -22,6 +22,7 @@ import { socket } from "@/lib/socket";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
 import { MatchScreen, type MatchData } from "@/components/match-screen";
+import { ResultScreen, type MatchResultData } from "@/components/result-screen";
 import {
   ArenaHeader,
   ArenaPlayersBar,
@@ -74,6 +75,7 @@ function WaitingRoom({
   username,
   wins,
   losses,
+  rating,
   matchStarting,
   starting,
   connStatus,
@@ -86,6 +88,7 @@ function WaitingRoom({
   username: string;
   wins: number;
   losses: number;
+  rating?: number;
   matchStarting: boolean;
   starting: boolean;
   connStatus: ConnStatus;
@@ -154,6 +157,7 @@ function WaitingRoom({
         myUsername={username}
         myWins={wins}
         myLosses={losses}
+        myRating={rating}
         opponentUsername={opponentUsername}
       />
 
@@ -301,9 +305,10 @@ interface LobbyUIProps {
   username: string;
   wins: number;
   losses: number;
+  rating?: number;
 }
 
-export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
+export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
   const router = useRouter();
 
   const [connStatus, setConnStatus] = useState<ConnStatus>("connecting");
@@ -314,6 +319,8 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
   const [roomError, setRoomError] = useState<string | null>(null);
   // Non-null while a match is in progress.
   const [matchData, setMatchData] = useState<MatchData | null>(null);
+  // Non-null when a match finishes; has priority over active match screen.
+  const [matchResult, setMatchResult] = useState<MatchResultData | null>(null);
   // True from the moment the host clicks "Start match" until the server responds.
   const [starting, setStarting] = useState(false);
   // Holds the safety-timeout id so we can cancel it if the server responds first.
@@ -486,6 +493,11 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
       setStarting(false);
     }
 
+    function onMatchFinished(data: MatchResultData) {
+      setMatchResult(data);
+      router.refresh();
+    }
+
     socket.on("connect", onConnect);
     socket.on("disconnect", onDisconnect);
     socket.on("connect_error", onConnectError);
@@ -495,6 +507,7 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
     socket.on("room-error", onRoomError);
     socket.on("room-closed", onRoomClosed);
     socket.on("match-starting", onMatchStarting);
+    socket.on("match-finished", onMatchFinished);
 
     return () => {
       socket.off("connect", onConnect);
@@ -506,6 +519,7 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
       socket.off("room-error", onRoomError);
       socket.off("room-closed", onRoomClosed);
       socket.off("match-starting", onMatchStarting);
+      socket.off("match-finished", onMatchFinished);
     };
   }, [router]);
 
@@ -580,14 +594,30 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
     <div className="flex flex-col min-h-[100dvh] bg-background">
       <Toaster position="top-center" />
 
-      {/* Match in progress view */}
-      {matchData ? (
+      {/* Match result view (has priority over active match screen) */}
+      {matchResult ? (
+        <ResultScreen
+          result={matchResult}
+          myUsername={username}
+          statusPill={<StatusPill status={connStatus} />}
+          onBackToRoom={() => setMatchResult(null)}
+          onBackToLobby={() => {
+            if (roomState !== null) {
+              socket.emit("leave-room");
+              setRoomState(null);
+            }
+            setMatchData(null);
+            setMatchResult(null);
+          }}
+        />
+      ) : matchData ? (
         <MatchScreen
           matchData={matchData}
           onLeave={handleLeave}
           myUsername={username}
           myWins={wins}
           myLosses={losses}
+          myRating={rating}
           opponentUsername={opponentUsername}
           statusPill={<StatusPill status={connStatus} />}
         />
@@ -598,6 +628,7 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
           username={username}
           wins={wins}
           losses={losses}
+          rating={rating}
           matchStarting={false}
           starting={starting}
           connStatus={connStatus}
@@ -681,21 +712,29 @@ export function LobbyUI({ username, wins, losses }: LobbyUIProps) {
                     Duel Challenger
                   </span>
 
-                  {/* Wins and Losses stats */}
-                  <div className="grid grid-cols-2 gap-3 w-full mt-5">
-                    <div className="flex flex-col items-center gap-1 rounded-lg border border-border bg-card/60 p-3 shadow-xs">
+                  {/* Rating, Wins and Losses stats */}
+                  <div className="grid grid-cols-3 gap-2 sm:gap-3 w-full mt-5">
+                    <div className="flex flex-col items-center gap-1 rounded-lg border border-border bg-card/60 p-2.5 sm:p-3 shadow-xs">
+                      <span className="font-mono text-xs text-muted-foreground font-medium">
+                        Rating
+                      </span>
+                      <span className="font-mono font-bold text-lg sm:text-xl text-foreground leading-none">
+                        {rating ?? 1000}
+                      </span>
+                    </div>
+                    <div className="flex flex-col items-center gap-1 rounded-lg border border-border bg-card/60 p-2.5 sm:p-3 shadow-xs">
                       <span className="font-mono text-xs text-muted-foreground font-medium">
                         Wins
                       </span>
-                      <span className="font-mono font-bold text-xl text-success leading-none">
+                      <span className="font-mono font-bold text-lg sm:text-xl text-success leading-none">
                         {wins}
                       </span>
                     </div>
-                    <div className="flex flex-col items-center gap-1 rounded-lg border border-border bg-card/60 p-3 shadow-xs">
+                    <div className="flex flex-col items-center gap-1 rounded-lg border border-border bg-card/60 p-2.5 sm:p-3 shadow-xs">
                       <span className="font-mono text-xs text-muted-foreground font-medium">
                         Losses
                       </span>
-                      <span className="font-mono font-bold text-xl text-destructive leading-none">
+                      <span className="font-mono font-bold text-lg sm:text-xl text-destructive leading-none">
                         {losses}
                       </span>
                     </div>

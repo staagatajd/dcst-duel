@@ -226,6 +226,7 @@ interface MatchScreenProps {
   myUsername: string;
   myWins: number;
   myLosses: number;
+  myRating?: number;
   opponentUsername: string;
   // Connection status pill — rendered inside our arena header.
   statusPill: React.ReactNode;
@@ -237,6 +238,7 @@ export function MatchScreen({
   myUsername,
   myWins,
   myLosses,
+  myRating,
   opponentUsername,
   statusPill,
 }: MatchScreenProps) {
@@ -538,6 +540,12 @@ export function MatchScreen({
                   {myUsername || "You"}
                 </span>
                 <div className="flex items-center gap-1.5 font-mono text-[11px] sm:text-xs leading-none mt-1">
+                  {myRating !== undefined && (
+                    <>
+                      <span className="text-foreground font-medium">{myRating}</span>
+                      <span className="text-muted-foreground/60">·</span>
+                    </>
+                  )}
                   <span className="text-success font-medium">{myWins}W</span>
                   <span className="text-muted-foreground/60">·</span>
                   <span className="text-destructive font-medium">{myLosses}L</span>

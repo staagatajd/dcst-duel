@@ -107,11 +107,13 @@ export function ArenaPlayersBar({
   myUsername,
   myWins,
   myLosses,
+  myRating,
   opponentUsername,
 }: {
   myUsername: string;
   myWins?: number;
   myLosses?: number;
+  myRating?: number;
   opponentUsername?: string | null;
 }) {
   const hasOpponent = Boolean(opponentUsername && opponentUsername.trim().length > 0);
@@ -198,13 +200,21 @@ export function ArenaPlayersBar({
               <span className="font-bold text-xs sm:text-sm text-foreground truncate leading-tight mt-0.5">
                 {myUsername || "You"}
               </span>
-              {myWins !== undefined && myLosses !== undefined && (
-                <div className="flex items-center gap-1.5 font-mono text-xs leading-none mt-1">
-                  <span className="text-success font-medium">{myWins}W</span>
-                  <span className="text-muted-foreground/60">·</span>
-                  <span className="text-destructive font-medium">{myLosses}L</span>
-                </div>
-              )}
+              <div className="flex items-center gap-1.5 font-mono text-xs leading-none mt-1">
+                {myRating !== undefined && (
+                  <>
+                    <span className="text-foreground font-medium">{myRating}</span>
+                    <span className="text-muted-foreground/60">·</span>
+                  </>
+                )}
+                {myWins !== undefined && myLosses !== undefined && (
+                  <>
+                    <span className="text-success font-medium">{myWins}W</span>
+                    <span className="text-muted-foreground/60">·</span>
+                    <span className="text-destructive font-medium">{myLosses}L</span>
+                  </>
+                )}
+              </div>
             </div>
           </div>
         </div>
