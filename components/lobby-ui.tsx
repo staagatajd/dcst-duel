@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import {
   Hash,
   Plus,
@@ -13,6 +14,7 @@ import {
   Loader2,
   LogOut,
   TriangleAlert,
+  Trophy,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -133,6 +135,14 @@ function WaitingRoom({
         rightContent={
           <>
             <StatusPill status={connStatus} />
+            <Link
+              href="/leaderboard"
+              aria-label="Leaderboard"
+              className="inline-flex items-center justify-center rounded-md border border-border bg-card hover:bg-muted text-xs font-semibold gap-1.5 min-h-[44px] sm:min-h-0 h-8 px-2.5 sm:px-3 text-foreground transition-colors cursor-pointer"
+            >
+              <Trophy className="size-4 shrink-0 text-warning" aria-hidden="true" />
+              <span className="hidden sm:inline">Leaderboard</span>
+            </Link>
             <span className="text-xs text-muted-foreground hidden sm:inline font-mono">
               {username}
             </span>
@@ -645,6 +655,14 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
             rightContent={
               <>
                 <StatusPill status={connStatus} />
+                <Link
+                  href="/leaderboard"
+                  aria-label="Leaderboard"
+                  className="inline-flex items-center justify-center rounded-md border border-border bg-card hover:bg-muted text-xs font-semibold gap-1.5 min-h-[44px] sm:min-h-0 h-8 px-2.5 sm:px-3 text-foreground transition-colors cursor-pointer"
+                >
+                  <Trophy className="size-4 shrink-0 text-warning" aria-hidden="true" />
+                  <span className="hidden sm:inline">Leaderboard</span>
+                </Link>
                 <span className="text-xs text-muted-foreground hidden sm:inline font-mono">
                   {username}
                 </span>
