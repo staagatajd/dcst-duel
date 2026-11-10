@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { Server, Socket } from "socket.io";
+import { endMatch } from "./finish";
 
 export interface RoomPlayer {
   userId: string;
@@ -17,6 +18,8 @@ export interface Room {
   matchId?: string;
   problemId?: string;
   endsAt?: number;
+  ending?: boolean;
+  matchTimer?: ReturnType<typeof setTimeout>;
 }
 
 export interface PublicRoomState {
@@ -164,11 +167,11 @@ export function handleJoinRoom(
 /**
  * Handle "leave-room" or disconnect event.
  */
-export function handleLeaveRoom(
+export async function handleLeaveRoom(
   io: Server,
   socket: Socket,
   isDisconnect: boolean = false,
-): void {
+): Promise<void> {
   const userId = socket.data.userId;
   const room = getRoomByUserId(userId);
 
@@ -177,6 +180,10 @@ export function handleLeaveRoom(
       socket.emit("room-error", "You are not in a room");
     }
     return;
+  }
+
+  if (room.status === "playing") {
+    await endMatch(io, room, { type: "forfeit", leaverUserId: userId });
   }
 
   const isHost = room.hostUserId === userId;

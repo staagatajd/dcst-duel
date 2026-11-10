@@ -1,6 +1,7 @@
 import { Server, Socket } from "socket.io";
 import { getRoomByUserId, rooms } from "./rooms";
 import { supabaseAdmin } from "./db";
+import { endMatch } from "./finish";
 import {
   judgeSubmission,
   JudgeResult,
@@ -17,6 +18,22 @@ const lastSubmissionTimes = new Map<string, number>();
 
 // `${matchId}:${userId}` -> number of submissions made during the match
 const submissionCounts = new Map<string, number>();
+
+/**
+ * Delete in-memory submission counters for the given match.
+ */
+export function clearMatchState(matchId: string, userIds?: string[]): void {
+  if (userIds) {
+    for (const userId of userIds) {
+      submissionCounts.delete(`${matchId}:${userId}`);
+    }
+  }
+  for (const key of submissionCounts.keys()) {
+    if (key.startsWith(`${matchId}:`)) {
+      submissionCounts.delete(key);
+    }
+  }
+}
 
 const VALID_LANGUAGES = new Set<SubmissionLanguage>([
   "c",
@@ -239,7 +256,10 @@ export async function handleSubmitCode(
 
     socket.emit("submission-result", resultPayload);
 
-    // 12. TODO: winner logic goes here (a later step)
+    // 12. Winner logic: conclude the match if submitted code was accepted
+    if (judgeResult.status === "accepted") {
+      await endMatch(io, room, { type: "accepted", winnerUserId: userId });
+    }
   } catch (err: unknown) {
     submissionCounts.set(matchUserKey, submissionCount);
     const errorMessage =

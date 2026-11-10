@@ -1,9 +1,10 @@
 import { Server, Socket } from "socket.io";
 import { getRoomByUserId, rooms } from "./rooms";
 import { supabaseAdmin } from "./db";
+import { endMatch } from "./finish";
 
 // How long a match lasts, in seconds (15 minutes). Change it any time.
-const MATCH_TIME_LIMIT_SECONDS = 15 * 60;
+export const MATCH_TIME_LIMIT_SECONDS = 15 * 60;
 
 // Pick one random problem id from the database.
 // Returns null if there is a database error or no problems exist.
@@ -184,6 +185,15 @@ export async function handleStartMatch(
       endsAt,
       serverNow: Date.now(),
     });
+
+    room.matchTimer = setTimeout(() => {
+      endMatch(io, room, { type: "time_up" }).catch((err) => {
+        console.error(
+          "time_up endMatch failed:",
+          err instanceof Error ? err.message : String(err)
+        );
+      });
+    }, room.endsAt - Date.now() + 1000);
   } catch {
     // Unexpected error: undo the lock so the host can try again.
     undoLock();

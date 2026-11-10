@@ -85,7 +85,12 @@ io.on("connection", (socket) => {
 
   // Client leaves their current room
   socket.on("leave-room", () => {
-    handleLeaveRoom(io, socket, false);
+    handleLeaveRoom(io, socket, false).catch((err) =>
+      console.error(
+        "leave-room failed:",
+        err instanceof Error ? err.message : String(err)
+      )
+    );
   });
 
   // Host starts the match
@@ -113,7 +118,12 @@ io.on("connection", (socket) => {
     if (connectedUsers.get(userId) === socket.id) {
       connectedUsers.delete(userId);
     }
-    handleLeaveRoom(io, socket, true);
+    handleLeaveRoom(io, socket, true).catch((err) =>
+      console.error(
+        "disconnect failed:",
+        err instanceof Error ? err.message : String(err)
+      )
+    );
   });
 
   // FUTURE EXTENSIONS:
