@@ -50,6 +50,69 @@ const baseUrl: string = judge0Url;
 const authHeader: string = judge0Header;
 const authToken: string = judge0Token;
 
+const maxConcurrent = Number(process.env.JUDGE_MAX_CONCURRENT ?? "2");
+if (!Number.isSafeInteger(maxConcurrent) || maxConcurrent <= 0) {
+  throw new Error("JUDGE_MAX_CONCURRENT must be a positive integer");
+}
+
+export class JudgeBusyError extends Error {
+  constructor() {
+    super("The judge is busy. Try again in a few seconds.");
+    this.name = "JudgeBusyError";
+  }
+}
+
+interface JudgeWaiter {
+  resolve: () => void;
+  reject: (error: JudgeBusyError) => void;
+  timer: ReturnType<typeof setTimeout>;
+  deadline: number;
+}
+
+let activeSubmissions = 0;
+const judgeQueue: JudgeWaiter[] = [];
+
+function acquireJudgeSlot(): Promise<void> {
+  if (activeSubmissions < maxConcurrent) {
+    activeSubmissions++;
+    return Promise.resolve();
+  }
+  if (judgeQueue.length >= 10) {
+    return Promise.reject(new JudgeBusyError());
+  }
+
+  return new Promise<void>((resolve, reject) => {
+    const waiter: JudgeWaiter = {
+      resolve,
+      reject,
+      deadline: Date.now() + 20_000,
+      timer: setTimeout(() => {
+        const index = judgeQueue.indexOf(waiter);
+        if (index !== -1) {
+          judgeQueue.splice(index, 1);
+          reject(new JudgeBusyError());
+        }
+      }, 20_000),
+    };
+    judgeQueue.push(waiter);
+  });
+}
+
+function releaseJudgeSlot(): void {
+  // Transfer the slot directly to the oldest waiter, without allowing a bypass.
+  let waiter: JudgeWaiter | undefined;
+  while ((waiter = judgeQueue.shift())) {
+    clearTimeout(waiter.timer);
+    if (Date.now() >= waiter.deadline) {
+      waiter.reject(new JudgeBusyError());
+      continue;
+    }
+    waiter.resolve();
+    return;
+  }
+  activeSubmissions--;
+}
+
 function toBase64(text: string): string {
   return Buffer.from(text, "utf8").toString("base64");
 }
@@ -114,6 +177,20 @@ async function runOneTest(
 
 // Judge a submission against all tests, one at a time.
 export async function judgeSubmission(
+  language: SubmissionLanguage,
+  sourceCode: string,
+  tests: JudgeTest[],
+  timeLimitMs: number
+): Promise<JudgeResult> {
+  await acquireJudgeSlot();
+  try {
+    return await runSubmission(language, sourceCode, tests, timeLimitMs);
+  } finally {
+    releaseJudgeSlot();
+  }
+}
+
+async function runSubmission(
   language: SubmissionLanguage,
   sourceCode: string,
   tests: JudgeTest[],

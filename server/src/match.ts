@@ -3,8 +3,7 @@ import { getRoomByUserId, rooms, toRoomState } from "./rooms";
 import { supabaseAdmin } from "./db";
 import { endMatch } from "./finish";
 
-// Temporarily 90 seconds for timeout and forfeit testing. Restore to 15 * 60 afterward.
-export const MATCH_TIME_LIMIT_SECONDS = 90;
+export const MATCH_TIME_LIMIT_SECONDS = 15 * 60;
 
 // Pick one random problem id from the database.
 // Returns null if there is a database error or no problems exist.

@@ -278,10 +278,17 @@ export function MatchScreen({
   const [selectedLanguage, setSelectedLanguage] = useState<LanguageId>("cpp");
   const [codes, setCodes] = useState<Record<LanguageId, string>>(() => ({ ...INITIAL_TEMPLATES }));
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isWaitingForJudge, setIsWaitingForJudge] = useState(false);
   const [serverTimeoutError, setServerTimeoutError] = useState<string | null>(null);
   const [latestResult, setLatestResult] = useState<SubmissionHistoryItem | null>(null);
   const [submissionHistory, setSubmissionHistory] = useState<SubmissionHistoryItem[]>([]);
   const submitTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+
+  useEffect(() => {
+    if (!isSubmitting) return;
+    const timeout = setTimeout(() => setIsWaitingForJudge(true), 4000);
+    return () => clearTimeout(timeout);
+  }, [isSubmitting]);
 
   const currentCode = codes[selectedLanguage];
   const isCodeEmpty = currentCode.trim().length === 0;
@@ -299,6 +306,7 @@ export function MatchScreen({
   const handleSubmit = () => {
     if (isSubmitDisabled) return;
     setIsSubmitting(true);
+    setIsWaitingForJudge(false);
     setServerTimeoutError(null);
 
     socket.emit("submit-code", {
@@ -310,11 +318,11 @@ export function MatchScreen({
       clearTimeout(submitTimeoutRef.current);
     }
 
-    // Safety timeout: stop spinner if server doesn't respond within 20s.
+    // Safety timeout: stop spinner if server doesn't respond within 45s.
     submitTimeoutRef.current = setTimeout(() => {
       setIsSubmitting(false);
       setServerTimeoutError("No response from the server. Try again.");
-    }, 20000);
+    }, 45000);
   };
 
   // Listen for socket events related to submissions.
@@ -822,7 +830,7 @@ export function MatchScreen({
                   {isSubmitting ? (
                     <>
                       <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
-                      <span>Submitting…</span>
+                      <span>{isWaitingForJudge ? "Waiting for the judge…" : "Submitting…"}</span>
                     </>
                   ) : (
                     <>
@@ -887,7 +895,7 @@ export function MatchScreen({
             {/* Results Tab Content */}
             {resultsTab === "results" && (
               <div className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-3">
-                {/* 20-second safety timeout message */}
+                {/* 45-second safety timeout message */}
                 {serverTimeoutError && (
                   <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive flex items-center gap-2">
                     <AlertCircle className="size-4 shrink-0" aria-hidden="true" />

@@ -4,6 +4,7 @@ import { supabaseAdmin } from "./db";
 import { endMatch } from "./finish";
 import {
   judgeSubmission,
+  JudgeBusyError,
   JudgeResult,
   JudgeTest,
   SubmissionLanguage,
@@ -208,7 +209,9 @@ export async function handleSubmitCode(
       submissionCounts.set(matchUserKey, submissionCount);
       const errorMessage = err instanceof Error ? err.message : String(err);
       console.error("Judge submission error:", errorMessage);
-      socket.emit("room-error", "The judge is unavailable. Try again.");
+      socket.emit("room-error", err instanceof JudgeBusyError
+        ? "The judge is busy. Try again in a few seconds."
+        : "The judge is unavailable. Try again.");
       return;
     }
 
