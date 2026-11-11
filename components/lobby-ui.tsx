@@ -898,7 +898,6 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
                         <div className="min-w-0 flex-1 basis-40">
                           <p className="font-mono text-sm font-semibold text-[#22D3EE]">{room.roomCode}</p>
                           <p className="text-sm font-medium break-words">{room.hostUsername}</p>
-                          <p className="text-xs text-muted-foreground break-words mt-1">{room.problemTitle}</p>
                           <p className="text-xs text-muted-foreground mt-1">{room.mode} · {room.playerCount}/2 players</p>
                         </div>
                         <Button aria-label={`Join room ${room.roomCode}`} disabled={pendingRoom !== null} onClick={() => {
