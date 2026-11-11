@@ -1,0 +1,352 @@
+[
+{
+"title": "Capped Parking Fee",
+"description": "A parking lot charges 30 coins for each of the first two hours and 20 coins for each additional hour. The total fee cannot exceed 200 coins. Given a whole number of parked hours, calculate the fee. Parking for zero hours costs zero coins.\n\nInput\n\nOne line contains an integer h (0 <= h <= 24), the number of parked hours.\n\nOutput\n\nPrint the total fee as an integer.\n\nExample\n\nInput: 3\n\nOutput: 80",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "3\n", "expected_output": "80\n", "is_sample": true },
+{ "input": "0\n", "expected_output": "0\n", "is_sample": true },
+{ "input": "1\n", "expected_output": "30\n", "is_sample": false },
+{ "input": "2\n", "expected_output": "60\n", "is_sample": false },
+{ "input": "9\n", "expected_output": "200\n", "is_sample": false },
+{ "input": "24\n", "expected_output": "200\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\nh = int(sys.stdin.read())\nfee = 30 * min(h, 2) + 20 * max(0, h - 2)\nprint(min(fee, 200))\n"
+},
+{
+"title": "Closest to Zero",
+"description": "Find the value in an array whose absolute value is smallest. If both a negative value and its positive counterpart are tied, choose the positive value.\n\nInput\n\nOne line contains an integer n, followed by exactly n integers. Here 1 <= n <= 20, and each array value is between -1000 and 1000, inclusive.\n\nOutput\n\nPrint the chosen value.\n\nExample\n\nInput: 5 -7 4 -2 2 9\n\nOutput: 2",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "5 -7 4 -2 2 9\n", "expected_output": "2\n", "is_sample": true },
+{ "input": "3 -5 -1 -3\n", "expected_output": "-1\n", "is_sample": true },
+{ "input": "1 -1000\n", "expected_output": "-1000\n", "is_sample": false },
+{ "input": "4 -4 0 3 4\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "2 -1000 1000\n", "expected_output": "1000\n", "is_sample": false },
+{ "input": "20 -20 -19 -18 -17 -16 -15 -14 -13 -12 -11 -10 -9 -8 -7 -6 -5 -4 -3 -2 -1\n", "expected_output": "-1\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ndata = list(map(int, sys.stdin.read().split()))\nvalues = data[1:]\nbest = values[0]\nfor value in values[1:]:\n    if abs(value) < abs(best) or (abs(value) == abs(best) and value > best):\n        best = value\nprint(best)\n"
+},
+{
+"title": "Middle of Three",
+"description": "Find the middle value when three integers are arranged in nondecreasing order. Repeated values occupy separate positions.\n\nInput\n\nOne line contains three integers a b c, each between -1000 and 1000, inclusive.\n\nOutput\n\nPrint the middle value.\n\nExample\n\nInput: 8 2 5\n\nOutput: 5",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "8 2 5\n", "expected_output": "5\n", "is_sample": true },
+{ "input": "-4 -9 0\n", "expected_output": "-4\n", "is_sample": true },
+{ "input": "0 0 0\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "-1000 1000 1000\n", "expected_output": "1000\n", "is_sample": false },
+{ "input": "-1000 -1000 1000\n", "expected_output": "-1000\n", "is_sample": false },
+{ "input": "1000 0 -1000\n", "expected_output": "0\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\nvalues = sorted(map(int, sys.stdin.read().split()))\nprint(values[1])\n"
+},
+{
+"title": "Minutes Until the Alarm",
+"description": "An alarm rings every day at a fixed time. Given the current time and the alarm time, calculate the number of minutes until the next ring. The next ring must be strictly after the current time, so matching times mean a wait of 1440 minutes.\n\nInput\n\nOne line contains four integers h m ah am. The current time is h:m and the alarm time is ah:am on a 24-hour clock. Hours are between 0 and 23, and minutes are between 0 and 59, inclusive.\n\nOutput\n\nPrint the number of minutes until the next ring.\n\nExample\n\nInput: 8 15 9 0\n\nOutput: 45",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "8 15 9 0\n", "expected_output": "45\n", "is_sample": true },
+{ "input": "23 50 0 10\n", "expected_output": "20\n", "is_sample": true },
+{ "input": "0 0 0 0\n", "expected_output": "1440\n", "is_sample": false },
+{ "input": "0 0 23 59\n", "expected_output": "1439\n", "is_sample": false },
+{ "input": "23 59 0 0\n", "expected_output": "1\n", "is_sample": false },
+{ "input": "12 0 11 59\n", "expected_output": "1439\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\nh, m, ah, am = map(int, sys.stdin.read().split())\nwait = (60 * ah + am - 60 * h - m) % 1440\nprint(wait if wait != 0 else 1440)\n"
+},
+{
+"title": "Multiples in a Range",
+"description": "Count the integers between a and b, including both endpoints, that are divisible by k. Zero is divisible by every allowed value of k.\n\nInput\n\nOne line contains three integers a b k, where -1000 <= a <= b <= 1000 and 1 <= k <= 1000.\n\nOutput\n\nPrint the count of divisible integers.\n\nExample\n\nInput: -5 7 3\n\nOutput: 4",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "-5 7 3\n", "expected_output": "4\n", "is_sample": true },
+{ "input": "1 10 4\n", "expected_output": "2\n", "is_sample": true },
+{ "input": "0 0 7\n", "expected_output": "1\n", "is_sample": false },
+{ "input": "-7 -7 3\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "-1000 1000 1\n", "expected_output": "2001\n", "is_sample": false },
+{ "input": "-1000 1000 1000\n", "expected_output": "3\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\na, b, k = map(int, sys.stdin.read().split())\ncount = 0\nfor value in range(a, b + 1):\n    if value % k == 0:\n        count += 1\nprint(count)\n"
+},
+{
+"title": "Digit Sum",
+"description": "Find the sum of the decimal digits of an integer. Ignore a negative sign. The digit sum of zero is zero.\n\nInput\n\nOne line contains an integer n, where -1000000000 <= n <= 1000000000. Its representation has no leading zeros, except for the number 0 itself.\n\nOutput\n\nPrint the digit sum.\n\nExample\n\nInput: -5072\n\nOutput: 14",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "-5072\n", "expected_output": "14\n", "is_sample": true },
+{ "input": "99\n", "expected_output": "18\n", "is_sample": true },
+{ "input": "0\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "1000000000\n", "expected_output": "1\n", "is_sample": false },
+{ "input": "-1000000000\n", "expected_output": "1\n", "is_sample": false },
+{ "input": "999999999\n", "expected_output": "81\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\nn = abs(int(sys.stdin.read()))\nprint(sum(int(digit) for digit in str(n)))\n"
+},
+{
+"title": "Most Frequent Digit",
+"description": "Find the decimal digit that occurs most often in an integer, ignoring a negative sign. If several digits tie for the highest frequency, choose the smallest digit. The number zero contains one digit, 0.\n\nInput\n\nOne line contains an integer n, where -1000000000 <= n <= 1000000000. Its representation has no leading zeros, except for the number 0 itself.\n\nOutput\n\nPrint the chosen digit.\n\nExample\n\nInput: 122333\n\nOutput: 3",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "122333\n", "expected_output": "3\n", "is_sample": true },
+{ "input": "1002\n", "expected_output": "0\n", "is_sample": true },
+{ "input": "0\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "-1212\n", "expected_output": "1\n", "is_sample": false },
+{ "input": "1000000000\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "-999999999\n", "expected_output": "9\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ndigits = str(abs(int(sys.stdin.read())))\ncounts = [0] * 10\nfor digit in digits:\n    counts[int(digit)] += 1\nprint(counts.index(max(counts)))\n"
+},
+{
+"title": "Case-Blind Palindrome",
+"description": "Determine whether a word reads the same forward and backward when letter case is ignored.\n\nInput\n\nOne line contains a word s of length 1 to 30, consisting only of English letters a through z and A through Z.\n\nOutput\n\nPrint YES if the word is a palindrome when case is ignored; otherwise, print NO.\n\nExample\n\nInput: RaceCar\n\nOutput: YES",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "RaceCar\n", "expected_output": "YES\n", "is_sample": true },
+{ "input": "Campus\n", "expected_output": "NO\n", "is_sample": true },
+{ "input": "a\n", "expected_output": "YES\n", "is_sample": false },
+{ "input": "Aa\n", "expected_output": "YES\n", "is_sample": false },
+{ "input": "abcdefghijklmnopqrstuvwxyzabcd\n", "expected_output": "NO\n", "is_sample": false },
+{ "input": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n", "expected_output": "YES\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ns = sys.stdin.read().strip().lower()\nprint('YES' if s == s[::-1] else 'NO')\n"
+},
+{
+"title": "Longest Character Run",
+"description": "A run is a consecutive group of identical characters. Find the length of the longest run in a word.\n\nInput\n\nOne line contains a word s of length 1 to 30, consisting only of lowercase English letters.\n\nOutput\n\nPrint the length of the longest run.\n\nExample\n\nInput: aaabbcaaaa\n\nOutput: 4",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "aaabbcaaaa\n", "expected_output": "4\n", "is_sample": true },
+{ "input": "ababa\n", "expected_output": "1\n", "is_sample": true },
+{ "input": "z\n", "expected_output": "1\n", "is_sample": false },
+{ "input": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n", "expected_output": "30\n", "is_sample": false },
+{ "input": "aabbccddeeffgghhiijjkkllmmnnoo\n", "expected_output": "2\n", "is_sample": false },
+{ "input": "aaabbbbbcc\n", "expected_output": "5\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ns = sys.stdin.read().strip()\nbest = current = 1\nfor i in range(1, len(s)):\n    if s[i] == s[i - 1]:\n        current += 1\n    else:\n        current = 1\n    best = max(best, current)\nprint(best)\n"
+},
+{
+"title": "Balanced Parentheses",
+"description": "Determine whether a string of parentheses is balanced. While reading from left to right, the number of closing parentheses must never exceed the number of opening parentheses, and the final counts must be equal.\n\nInput\n\nOne line contains a string s of length 1 to 30, consisting only of ( and ).\n\nOutput\n\nPrint YES if the string is balanced; otherwise, print NO.\n\nExample\n\nInput: (()())\n\nOutput: YES",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "(()())\n", "expected_output": "YES\n", "is_sample": true },
+{ "input": "())(\n", "expected_output": "NO\n", "is_sample": true },
+{ "input": "(\n", "expected_output": "NO\n", "is_sample": false },
+{ "input": ")\n", "expected_output": "NO\n", "is_sample": false },
+{ "input": "((((((((((((((()))))))))))))))\n", "expected_output": "YES\n", "is_sample": false },
+{ "input": "()()()()()()()()()()()()()()((\n", "expected_output": "NO\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ns = sys.stdin.read().strip()\nbalance = 0\nvalid = True\nfor char in s:\n    balance += 1 if char == '(' else -1\n    if balance < 0:\n        valid = False\nprint('YES' if valid and balance == 0 else 'NO')\n"
+},
+{
+"title": "Local Peaks",
+"description": "Count the array elements that are strictly greater than both immediate neighbors. The first and last elements cannot be peaks. An array with fewer than three elements has zero peaks.\n\nInput\n\nOne line contains an integer n, followed by exactly n integers. Here 1 <= n <= 20, and each array value is between -1000 and 1000, inclusive.\n\nOutput\n\nPrint the number of peaks.\n\nExample\n\nInput: 5 1 4 2 5 3\n\nOutput: 2",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "5 1 4 2 5 3\n", "expected_output": "2\n", "is_sample": true },
+{ "input": "4 1 2 2 1\n", "expected_output": "0\n", "is_sample": true },
+{ "input": "1 -1000\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "2 1000 -1000\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "3 -1000 1000 -1000\n", "expected_output": "1\n", "is_sample": false },
+{ "input": "20 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000\n", "expected_output": "9\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ndata = list(map(int, sys.stdin.read().split()))\nn = data[0]\na = data[1:]\ncount = 0\nfor i in range(1, n - 1):\n    if a[i] > a[i - 1] and a[i] > a[i + 1]:\n        count += 1\nprint(count)\n"
+},
+{
+"title": "Record Highs",
+"description": "Read an array from left to right. Its first element is a record high. Each later element is a record high only if it is strictly greater than every earlier element. Count the record highs.\n\nInput\n\nOne line contains an integer n, followed by exactly n integers. Here 1 <= n <= 20, and each array value is between -1000 and 1000, inclusive.\n\nOutput\n\nPrint the number of record highs.\n\nExample\n\nInput: 6 3 3 5 2 5 7\n\nOutput: 3",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "6 3 3 5 2 5 7\n", "expected_output": "3\n", "is_sample": true },
+{ "input": "4 -5 -4 -3 -2\n", "expected_output": "4\n", "is_sample": true },
+{ "input": "1 0\n", "expected_output": "1\n", "is_sample": false },
+{ "input": "5 1000 1000 0 -1000 1000\n", "expected_output": "1\n", "is_sample": false },
+{ "input": "20 -1000 -900 -800 -700 -600 -500 -400 -300 -200 -100 0 100 200 300 400 500 600 700 800 900\n", "expected_output": "20\n", "is_sample": false },
+{ "input": "3 -1000 -1000 -1000\n", "expected_output": "1\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ndata = list(map(int, sys.stdin.read().split()))\na = data[1:]\nhighest = a[0]\ncount = 1\nfor value in a[1:]:\n    if value > highest:\n        count += 1\n        highest = value\nprint(count)\n"
+},
+{
+"title": "Second Largest Distinct Value",
+"description": "Find the second largest distinct value in an array. Repeated copies of a value count as one distinct value. If the array has fewer than two distinct values, report that no answer exists.\n\nInput\n\nOne line contains an integer n, followed by exactly n integers. Here 1 <= n <= 20, and each array value is between -1000 and 1000, inclusive.\n\nOutput\n\nPrint the second largest distinct value, or print NONE if it does not exist.\n\nExample\n\nInput: 5 4 9 9 2 7\n\nOutput: 7",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "5 4 9 9 2 7\n", "expected_output": "7\n", "is_sample": true },
+{ "input": "3 5 5 5\n", "expected_output": "NONE\n", "is_sample": true },
+{ "input": "1 0\n", "expected_output": "NONE\n", "is_sample": false },
+{ "input": "2 -1000 1000\n", "expected_output": "-1000\n", "is_sample": false },
+{ "input": "5 -4 -1 -1 -3 -2\n", "expected_output": "-2\n", "is_sample": false },
+{ "input": "20 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 1000\n", "expected_output": "19\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ndata = list(map(int, sys.stdin.read().split()))\nvalues = sorted(set(data[1:]))\nprint(values[-2] if len(values) >= 2 else 'NONE')\n"
+},
+{
+"title": "Missing Number",
+"description": "Every integer from 1 through n appears exactly once in a collection, except for one missing number. Find that number. The given numbers may be in any order.\n\nInput\n\nOne line contains an integer n, followed by exactly n - 1 distinct integers from 1 through n. Here 2 <= n <= 20.\n\nOutput\n\nPrint the missing number.\n\nExample\n\nInput: 5 1 5 2 4\n\nOutput: 3",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "5 1 5 2 4\n", "expected_output": "3\n", "is_sample": true },
+{ "input": "2 2\n", "expected_output": "1\n", "is_sample": true },
+{ "input": "2 1\n", "expected_output": "2\n", "is_sample": false },
+{ "input": "4 2 3 4\n", "expected_output": "1\n", "is_sample": false },
+{ "input": "4 1 2 3\n", "expected_output": "4\n", "is_sample": false },
+{ "input": "20 1 2 3 4 5 6 7 8 9 11 12 13 14 15 16 17 18 19 20\n", "expected_output": "10\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ndata = list(map(int, sys.stdin.read().split()))\nn = data[0]\nprint(n * (n + 1) // 2 - sum(data[1:]))\n"
+},
+{
+"title": "Best Adjacent Pair",
+"description": "Choose two adjacent array elements and add them. Find the greatest sum obtainable. You must choose a pair even if every possible sum is negative.\n\nInput\n\nOne line contains an integer n, followed by exactly n integers. Here 2 <= n <= 20, and each array value is between -1000 and 1000, inclusive.\n\nOutput\n\nPrint the greatest adjacent-pair sum.\n\nExample\n\nInput: 5 3 -1 4 2 -5\n\nOutput: 6",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "5 3 -1 4 2 -5\n", "expected_output": "6\n", "is_sample": true },
+{ "input": "3 -5 -2 -8\n", "expected_output": "-7\n", "is_sample": true },
+{ "input": "2 -1000 -1000\n", "expected_output": "-2000\n", "is_sample": false },
+{ "input": "2 1000 1000\n", "expected_output": "2000\n", "is_sample": false },
+{ "input": "3 0 0 0\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "20 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000\n", "expected_output": "0\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ndata = list(map(int, sys.stdin.read().split()))\na = data[1:]\nprint(max(a[i] + a[i + 1] for i in range(len(a) - 1)))\n"
+},
+{
+"title": "Longest Nondecreasing Streak",
+"description": "Find the length of the longest contiguous part of an array in which each element is greater than or equal to the previous element. Equal adjacent values continue the streak.\n\nInput\n\nOne line contains an integer n, followed by exactly n integers. Here 1 <= n <= 20, and each array value is between -1000 and 1000, inclusive.\n\nOutput\n\nPrint the length of the longest nondecreasing streak.\n\nExample\n\nInput: 7 1 2 2 0 3 4 1\n\nOutput: 3",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "7 1 2 2 0 3 4 1\n", "expected_output": "3\n", "is_sample": true },
+{ "input": "4 4 3 2 1\n", "expected_output": "1\n", "is_sample": true },
+{ "input": "1 -1000\n", "expected_output": "1\n", "is_sample": false },
+{ "input": "3 0 0 0\n", "expected_output": "3\n", "is_sample": false },
+{ "input": "20 -1000 -900 -800 -700 -600 -500 -400 -300 -200 -100 0 100 200 300 400 500 600 700 800 900\n", "expected_output": "20\n", "is_sample": false },
+{ "input": "6 -2 -1 -3 -3 0 1000\n", "expected_output": "4\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ndata = list(map(int, sys.stdin.read().split()))\na = data[1:]\nbest = current = 1\nfor i in range(1, len(a)):\n    if a[i] >= a[i - 1]:\n        current += 1\n    else:\n        current = 1\n    best = max(best, current)\nprint(best)\n"
+},
+{
+"title": "Dot Product",
+"description": "Two arrays have the same length. Multiply the values at each matching position, then add all of those products.\n\nInput\n\nOne line contains an integer n, then the n values of array a, then the n values of array b. Here 1 <= n <= 20, and each array value is between -1000 and 1000, inclusive.\n\nOutput\n\nPrint the sum of the products.\n\nExample\n\nInput: 3 1 2 3 4 5 6\n\nOutput: 32",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "3 1 2 3 4 5 6\n", "expected_output": "32\n", "is_sample": true },
+{ "input": "2 -1 2 3 -4\n", "expected_output": "-11\n", "is_sample": true },
+{ "input": "1 0 1000\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "1 -1000 1000\n", "expected_output": "-1000000\n", "is_sample": false },
+{ "input": "20 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000\n", "expected_output": "20000000\n", "is_sample": false },
+{ "input": "3 -2 0 2 3 7 3\n", "expected_output": "0\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ndata = list(map(int, sys.stdin.read().split()))\nn = data[0]\na = data[1:n + 1]\nb = data[n + 1:]\ntotal = 0\nfor i in range(n):\n    total += a[i] * b[i]\nprint(total)\n"
+},
+{
+"title": "First Negative Balance",
+"description": "An account starts with balance b. Apply a sequence of signed transactions in order by adding each transaction to the balance. Find the position of the first transaction after which the balance is negative. A balance of zero is allowed. Later recovery does not change the answer.\n\nInput\n\nOne line contains integers n b, followed by exactly n transaction amounts. Here 1 <= n <= 20, 0 <= b <= 1000, and each transaction amount is between -1000 and 1000, inclusive. Transaction positions start at 1.\n\nOutput\n\nPrint the first position that produces a negative balance, or 0 if the balance never becomes negative.\n\nExample\n\nInput: 4 5 -3 -4 10 -1\n\nOutput: 2",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "4 5 -3 -4 10 -1\n", "expected_output": "2\n", "is_sample": true },
+{ "input": "3 2 -2 5 -3\n", "expected_output": "0\n", "is_sample": true },
+{ "input": "1 0 -1\n", "expected_output": "1\n", "is_sample": false },
+{ "input": "1 0 0\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "20 1000 -1000 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "20 1000 -1000 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -1000\n", "expected_output": "20\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ndata = list(map(int, sys.stdin.read().split()))\nn, balance = data[:2]\nanswer = 0\nfor position, amount in enumerate(data[2:], 1):\n    balance += amount\n    if balance < 0:\n        answer = position\n        break\nprint(answer)\n"
+},
+{
+"title": "Above the Average",
+"description": "Count the elements of an array that are strictly greater than the array's arithmetic mean. Compare against the exact mean without rounding.\n\nInput\n\nOne line contains an integer n, followed by exactly n integers. Here 1 <= n <= 20, and each array value is between -1000 and 1000, inclusive.\n\nOutput\n\nPrint the number of elements strictly above the mean.\n\nExample\n\nInput: 5 1 2 3 4 10\n\nOutput: 1",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "5 1 2 3 4 10\n", "expected_output": "1\n", "is_sample": true },
+{ "input": "4 -4 -2 0 2\n", "expected_output": "2\n", "is_sample": true },
+{ "input": "1 1000\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "3 0 1 1\n", "expected_output": "2\n", "is_sample": false },
+{ "input": "2 -1000 1000\n", "expected_output": "1\n", "is_sample": false },
+{ "input": "20 -1000 -1000 -1000 -1000 -1000 -1000 -1000 -1000 -1000 -1000 -1000 -1000 -1000 -1000 -1000 -1000 -1000 -1000 -1000 1000\n", "expected_output": "1\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ndata = list(map(int, sys.stdin.read().split()))\nn = data[0]\na = data[1:]\ntotal = sum(a)\nprint(sum(1 for value in a if value * n > total))\n"
+},
+{
+"title": "Diagonal Difference",
+"description": "For a square grid, find the absolute difference between the sum of the main diagonal from top left to bottom right and the sum of the other diagonal from top right to bottom left. When the grid has odd size, its center belongs to both diagonal sums.\n\nInput\n\nOne line contains an integer n, followed by exactly n * n grid values in row order: all of the first row from left to right, then the second row, and so on. Here 1 <= n <= 5, and each grid value is between -1000 and 1000, inclusive.\n\nOutput\n\nPrint the absolute difference of the two diagonal sums.\n\nExample\n\nInput: 3 1 2 3 4 5 6 7 8 10\n\nOutput: 1",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "3 1 2 3 4 5 6 7 8 10\n", "expected_output": "1\n", "is_sample": true },
+{ "input": "2 -1 2 3 -4\n", "expected_output": "10\n", "is_sample": true },
+{ "input": "1 -1000\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "2 0 0 0 0\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "5 1000 0 0 0 -1000 0 1000 0 -1000 0 0 0 1000 0 0 0 -1000 0 1000 0 -1000 0 0 0 1000\n", "expected_output": "8000\n", "is_sample": false },
+{ "input": "3 0 0 0 0 1000 0 0 0 0\n", "expected_output": "0\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ndata = list(map(int, sys.stdin.read().split()))\nn = data[0]\ngrid = data[1:]\nmain = other = 0\nfor i in range(n):\n    main += grid[i * n + i]\n    other += grid[i * n + (n - 1 - i)]\nprint(abs(main - other))\n"
+},
+{
+"title": "Border Sum",
+"description": "Find the sum of all cells on the border of a rectangular grid. A cell is on the border if it is in the first or last row or the first or last column. Count each cell once, including when there is only one row or one column.\n\nInput\n\nOne line contains integers r c, followed by exactly r * c grid values in row order: all of the first row from left to right, then the second row, and so on. Here 1 <= r, c <= 5, and each grid value is between -1000 and 1000, inclusive.\n\nOutput\n\nPrint the border sum.\n\nExample\n\nInput: 3 3 1 2 3 4 5 6 7 8 9\n\nOutput: 40",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "3 3 1 2 3 4 5 6 7 8 9\n", "expected_output": "40\n", "is_sample": true },
+{ "input": "1 4 -2 0 3 5\n", "expected_output": "6\n", "is_sample": true },
+{ "input": "1 1 -1000\n", "expected_output": "-1000\n", "is_sample": false },
+{ "input": "4 1 1000 0 -1000 5\n", "expected_output": "5\n", "is_sample": false },
+{ "input": "5 5 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000\n", "expected_output": "16000\n", "is_sample": false },
+{ "input": "2 2 0 0 0 0\n", "expected_output": "0\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ndata = list(map(int, sys.stdin.read().split()))\nr, c = data[:2]\ngrid = data[2:]\ntotal = 0\nfor row in range(r):\n    for col in range(c):\n        if row == 0 or row == r - 1 or col == 0 or col == c - 1:\n            total += grid[row * c + col]\nprint(total)\n"
+},
+{
+"title": "Pairs with a Target Sum",
+"description": "Count the pairs of different array positions whose values add up to a target. Each pair is counted once, using positions i < j. Equal values at different positions are allowed and form separate pairs.\n\nInput\n\nOne line contains integers n t, followed by exactly n array values. Here 1 <= n <= 20, -2000 <= t <= 2000, and each array value is between -1000 and 1000, inclusive.\n\nOutput\n\nPrint the number of pairs whose sum equals t.\n\nExample\n\nInput: 5 6 1 5 3 3 5\n\nOutput: 3",
+"time_limit_ms": 2000,
+"tests": [
+{ "input": "5 6 1 5 3 3 5\n", "expected_output": "3\n", "is_sample": true },
+{ "input": "4 0 -1 1 -1 1\n", "expected_output": "4\n", "is_sample": true },
+{ "input": "1 0 0\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "20 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n", "expected_output": "190\n", "is_sample": false },
+{ "input": "2 2000 1000 1000\n", "expected_output": "1\n", "is_sample": false },
+{ "input": "2 -2000 -1000 -1000\n", "expected_output": "1\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ndata = list(map(int, sys.stdin.read().split()))\nn, target = data[:2]\na = data[2:]\ncount = 0\nfor i in range(n):\n    for j in range(i + 1, n):\n        if a[i] + a[j] == target:\n            count += 1\nprint(count)\n"
+},
+{
+"title": "Overlapping Pattern Count",
+"description": "Count the positions in a word s where a second word p begins as an exact substring. Occurrences may overlap. If p is longer than s, the count is zero.\n\nInput\n\nOne line contains two words s p, separated by a space. Each word has length 1 to 30 and consists only of lowercase English letters.\n\nOutput\n\nPrint the number of occurrences of p in s, including overlapping occurrences.\n\nExample\n\nInput: aaaaa aa\n\nOutput: 4",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "aaaaa aa\n", "expected_output": "4\n", "is_sample": true },
+{ "input": "banana ana\n", "expected_output": "2\n", "is_sample": true },
+{ "input": "a a\n", "expected_output": "1\n", "is_sample": false },
+{ "input": "a aa\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n", "expected_output": "1\n", "is_sample": false },
+{ "input": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz zz\n", "expected_output": "29\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ns, p = sys.stdin.read().split()\ncount = 0\nfor i in range(len(s) - len(p) + 1):\n    if s[i:i + len(p)] == p:\n        count += 1\nprint(count)\n"
+},
+{
+"title": "Best Single Trade",
+"description": "An array gives an item's price on consecutive days. You may buy one item on one day and sell it on a strictly later day. Find the greatest profit. You may also make no trade, giving a profit of zero. There are no fees.\n\nInput\n\nOne line contains an integer n, followed by exactly n daily prices in chronological order. Here 1 <= n <= 20, and each price is between 0 and 1000, inclusive.\n\nOutput\n\nPrint the greatest possible profit.\n\nExample\n\nInput: 6 7 1 5 3 6 4\n\nOutput: 5",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "6 7 1 5 3 6 4\n", "expected_output": "5\n", "is_sample": true },
+{ "input": "4 9 7 4 1\n", "expected_output": "0\n", "is_sample": true },
+{ "input": "1 1000\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "2 0 1000\n", "expected_output": "1000\n", "is_sample": false },
+{ "input": "3 0 0 0\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "20 1000 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1000\n", "expected_output": "1000\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ndata = list(map(int, sys.stdin.read().split()))\nprices = data[1:]\nbest = 0\nfor buy in range(len(prices)):\n    for sell in range(buy + 1, len(prices)):\n        best = max(best, prices[sell] - prices[buy])\nprint(best)\n"
+},
+{
+"title": "Total Movement",
+"description": "A robot visits positions on a straight line in the given order. The distance between two consecutive positions is the absolute difference of their values. Find the total distance traveled between the listed positions. Do not include any movement before the first listed position.\n\nInput\n\nOne line contains an integer n, followed by exactly n positions. Here 1 <= n <= 20, and each position is between -1000 and 1000, inclusive.\n\nOutput\n\nPrint the total distance traveled. For one position, print 0.\n\nExample\n\nInput: 4 2 5 1 1\n\nOutput: 7",
+"time_limit_ms": 1000,
+"tests": [
+{ "input": "4 2 5 1 1\n", "expected_output": "7\n", "is_sample": true },
+{ "input": "3 -2 0 -3\n", "expected_output": "5\n", "is_sample": true },
+{ "input": "1 -1000\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "3 0 0 0\n", "expected_output": "0\n", "is_sample": false },
+{ "input": "2 -1000 1000\n", "expected_output": "2000\n", "is_sample": false },
+{ "input": "20 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000 -1000 1000\n", "expected_output": "38000\n", "is_sample": false }
+],
+"reference_solution_python": "import sys\ndata = list(map(int, sys.stdin.read().split()))\na = data[1:]\nprint(sum(abs(a[i] - a[i - 1]) for i in range(1, len(a))))\n"
+}
+]
