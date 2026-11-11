@@ -121,6 +121,51 @@ export function AuthCard() {
     setInfoMessage(null);
   };
 
+  const showSignUpSuccess = () => {
+    setInfoMessage(
+      "Account created! Please check your email to confirm your account before logging in."
+    );
+    setSignupUsername("");
+    setSignupEmail("");
+    setSignupPassword("");
+  };
+
+  const showAuthError = (error: unknown, isSignUp = false) => {
+    const authError = error as { code?: unknown; message?: unknown } | null;
+    const code = typeof authError?.code === "string" ? authError.code : undefined;
+    const message = typeof authError?.message === "string"
+      ? authError.message.toLowerCase()
+      : "";
+    console.error(code ?? "unknown_error");
+
+    if (isSignUp && (
+      code === "email_exists" || code === "user_already_exists" ||
+      message.includes("already registered")
+    )) {
+      showSignUpSuccess();
+    } else if (isSignUp && (
+      message.includes("profiles_username_key") ||
+      message.includes("database error saving new user") ||
+      message.includes("username is already taken") ||
+      (message.includes("unique") && message.includes("username"))
+    )) {
+      setErrorMessage("Username is already taken. Please choose another username.");
+    } else if (!isSignUp && (
+      code === "invalid_credentials" || code === "email_not_confirmed" ||
+      message.includes("invalid login credentials") || message.includes("email not confirmed")
+    )) {
+      setErrorMessage("Wrong email or password, or the email is not confirmed yet.");
+    } else if (code === "weak_password") {
+      setErrorMessage("Password must be at least 8 characters long.");
+    } else if (code === "email_address_invalid") {
+      setErrorMessage("Please enter a valid email address.");
+    } else if (code === "over_request_rate_limit" || code === "over_email_send_rate_limit") {
+      setErrorMessage("Too many attempts. Please try again later.");
+    } else {
+      setErrorMessage("Something went wrong. Please try again.");
+    }
+  };
+
   // Handle user login
   const handleLogin = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -145,37 +190,21 @@ export function AuthCard() {
 
     setLoading(true);
 
-    const { error } = await supabase.auth.signInWithPassword({
-      email: loginEmail.trim(),
-      password: loginPassword,
-    });
+    try {
+      const { error } = await supabase.auth.signInWithPassword({
+        email: loginEmail.trim(),
+        password: loginPassword,
+      });
+      if (error) throw error;
 
-    if (error) {
+      // Redirect to lobby after successful login
+      router.push("/lobby");
+      router.refresh();
+    } catch (error) {
+      showAuthError(error);
+    } finally {
       setLoading(false);
-      // Display clear error for invalid credentials
-      if (
-        error.code === "invalid_credentials" ||
-        error.message.toLowerCase().includes("invalid login credentials")
-      ) {
-        setErrorMessage(
-          "Wrong password or email. Please check your credentials and try again."
-        );
-      } else if (
-        error.code === "email_not_confirmed" ||
-        error.message.toLowerCase().includes("email not confirmed")
-      ) {
-        setErrorMessage(
-          "Please check your email and confirm your account before logging in."
-        );
-      } else {
-        setErrorMessage(error.message);
-      }
-      return;
     }
-
-    // Redirect to lobby after successful login
-    router.push("/lobby");
-    router.refresh();
   };
 
   // Handle user registration
@@ -207,72 +236,38 @@ export function AuthCard() {
       return;
     }
 
-    if (trimmedUsername.length < 3) {
-      setErrorMessage("Username must be at least 3 characters long.");
+    if (!/^[A-Za-z0-9_]{3,20}$/.test(trimmedUsername)) {
+      setErrorMessage("Username must be 3 to 20 characters: letters, numbers, underscore.");
       return;
     }
 
-    if (signupPassword.length < 6) {
-      setErrorMessage("Password must be at least 6 characters long.");
+    if (signupPassword.length < 8) {
+      setErrorMessage("Password must be at least 8 characters long.");
       return;
     }
 
     setLoading(true);
 
-    // Sign up the user and include username in user metadata
-    const { data, error } = await supabase.auth.signUp({
-      email: signupEmail.trim(),
-      password: signupPassword,
-      options: {
-        data: {
-          username: trimmedUsername,
+    try {
+      // Sign up the user and include username in user metadata
+      const { error } = await supabase.auth.signUp({
+        email: trimmedEmail,
+        password: signupPassword,
+        options: {
+          data: {
+            username: trimmedUsername,
+          },
         },
-      },
-    });
+      });
+      if (error) throw error;
 
-    if (error) {
+      // Use the same feedback for new accounts and existing emails.
+      showSignUpSuccess();
+    } catch (error) {
+      showAuthError(error, true);
+    } finally {
       setLoading(false);
-      const lower = error.message.toLowerCase();
-
-      // Detect duplicate username from trigger constraint or database error
-      if (
-        lower.includes("profiles_username_key") ||
-        lower.includes("database error saving new user") ||
-        (lower.includes("unique") && lower.includes("username"))
-      ) {
-        setErrorMessage(
-          "Username is already taken. Please choose another username."
-        );
-      } else if (
-        lower.includes("user already registered") ||
-        lower.includes("already registered")
-      ) {
-        setErrorMessage(
-          "An account with this email already exists. Please log in instead."
-        );
-      } else {
-        setErrorMessage(error.message);
-      }
-      return;
     }
-
-    setLoading(false);
-
-    // If email confirmation is enabled, session will be null
-    if (!data.session) {
-      setInfoMessage(
-        "Account created! Please check your email to confirm your account before logging in."
-      );
-      // Clear signup fields
-      setSignupUsername("");
-      setSignupEmail("");
-      setSignupPassword("");
-      return;
-    }
-
-    // If confirmation is off or auto-confirmed, redirect straight to lobby
-    router.push("/lobby");
-    router.refresh();
   };
 
   const isLogin = tab === "login";
@@ -465,7 +460,7 @@ export function AuthCard() {
                 <IconInput
                   id="signup-password"
                   type={showSignupPassword ? "text" : "password"}
-                  placeholder="At least 6 characters"
+                  placeholder="At least 8 characters"
                   value={signupPassword}
                   onChange={(e) => { setSignupPassword(e.target.value); setErrorMessage(null); }}
                   autoComplete="new-password"

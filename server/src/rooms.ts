@@ -39,6 +39,65 @@ export interface PublicRoomState {
 // In-memory room store: roomCode -> Room
 export const rooms = new Map<string, Room>();
 
+interface RoomRateLimit {
+  attempts: number[];
+  blockedUntil: number;
+}
+
+const failedJoinAttempts = new Map<string, RoomRateLimit>();
+const createRoomAttempts = new Map<string, RoomRateLimit>();
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MESSAGE = "Too many attempts. Wait a minute.";
+
+function pruneRoomAttempts(
+  limits: Map<string, RoomRateLimit>, userId: string, now: number
+): RoomRateLimit | undefined {
+  const entry = limits.get(userId);
+  if (!entry) return;
+  entry.attempts = entry.attempts.filter((time) => time > now - RATE_LIMIT_WINDOW_MS);
+  if (entry.attempts.length === 0 && entry.blockedUntil <= now) {
+    limits.delete(userId);
+    return;
+  }
+  return entry;
+}
+
+function isRoomRateLimited(
+  limits: Map<string, RoomRateLimit>, userId: string, maxAttempts?: number
+): boolean {
+  const now = Date.now();
+  const entry = pruneRoomAttempts(limits, userId, now);
+  return !!entry && (entry.blockedUntil > now ||
+    (maxAttempts !== undefined && entry.attempts.length >= maxAttempts));
+}
+
+function recordRoomAttempt(
+  limits: Map<string, RoomRateLimit>, userId: string, blockAt?: number
+): void {
+  const now = Date.now();
+  const entry = pruneRoomAttempts(limits, userId, now) ?? { attempts: [], blockedUntil: 0 };
+  entry.attempts.push(now);
+  if (blockAt !== undefined && entry.attempts.length >= blockAt) {
+    entry.blockedUntil = now + RATE_LIMIT_WINDOW_MS;
+  }
+  limits.set(userId, entry);
+}
+
+function failJoin(socket: Socket, message: string): void {
+  recordRoomAttempt(failedJoinAttempts, socket.data.userId, 5);
+  socket.emit("room-error", message);
+}
+
+// Remove idle users too, even when they never send another event.
+setInterval(() => {
+  const now = Date.now();
+  for (const limits of [failedJoinAttempts, createRoomAttempts]) {
+    for (const userId of limits.keys()) {
+      pruneRoomAttempts(limits, userId, now);
+    }
+  }
+}, RATE_LIMIT_WINDOW_MS).unref();
+
 // Allowed characters for room codes: uppercase letters and digits (avoiding 0, 1, I, O)
 const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -96,9 +155,20 @@ export function handleCreateRoom(io: Server, socket: Socket): void {
   const userId = socket.data.userId;
   const username = socket.data.username;
 
+  if (isRoomRateLimited(createRoomAttempts, userId, 10)) {
+    socket.emit("room-error", RATE_LIMIT_MESSAGE);
+    return;
+  }
+  recordRoomAttempt(createRoomAttempts, userId);
+
   // A player can only be in one room at a time
   if (getRoomByUserId(userId)) {
     socket.emit("room-error", "You are already in a room");
+    return;
+  }
+
+  if (rooms.size >= 500) {
+    socket.emit("room-error", "The arena is full. Try again later.");
     return;
   }
 
@@ -135,37 +205,42 @@ export function handleJoinRoom(
   const userId = socket.data.userId;
   const username = socket.data.username;
 
+  if (isRoomRateLimited(failedJoinAttempts, userId)) {
+    socket.emit("room-error", RATE_LIMIT_MESSAGE);
+    return;
+  }
+
   // Validate incoming payload
   if (!payload || typeof payload.roomCode !== "string") {
-    socket.emit("room-error", "Invalid room code");
+    failJoin(socket, "Invalid room code");
     return;
   }
 
   const code = payload.roomCode.trim().toUpperCase();
   if (!/^[A-Z0-9]{6}$/.test(code)) {
-    socket.emit("room-error", "Invalid room code");
+    failJoin(socket, "Invalid room code");
     return;
   }
 
   // Check if player is already in a room
   if (getRoomByUserId(userId)) {
-    socket.emit("room-error", "You are already in a room");
+    failJoin(socket, "You are already in a room");
     return;
   }
 
   const room = rooms.get(code);
   if (!room) {
-    socket.emit("room-error", "Room not found");
+    failJoin(socket, "Room not available");
     return;
   }
 
   if (room.players.length >= 2) {
-    socket.emit("room-error", "Room is full");
+    failJoin(socket, "Room not available");
     return;
   }
 
   if (room.status === "playing") {
-    socket.emit("room-error", "The match is still finishing");
+    failJoin(socket, "The match is still finishing");
     return;
   }
 
@@ -178,6 +253,7 @@ export function handleJoinRoom(
   });
   room.status = "ready";
 
+  failedJoinAttempts.delete(userId);
   socket.join(code);
   socket.emit("room-joined", { roomCode: code });
   io.to(code).emit("room-state", toRoomState(room));
