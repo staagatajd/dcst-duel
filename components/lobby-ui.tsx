@@ -334,6 +334,7 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
   const [roomError, setRoomError] = useState<string | null>(null);
   // Non-null while a match is in progress.
   const [matchData, setMatchData] = useState<MatchData | null>(null);
+  const [opponentDisconnectDeadline, setOpponentDisconnectDeadline] = useState<number | null>(null);
   // Non-null when a match finishes; has priority over active match screen.
   const [matchResult, setMatchResult] = useState<MatchResultData | null>(null);
   // True from the moment the host clicks "Start match" until the server responds.
@@ -344,8 +345,6 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
   const [code, setCode] = useState("");
   const [joinError, setJoinError] = useState<string | null>(null);
 
-  // Tracks whether we've already retried after "Already connected" error.
-  const retryDone = useRef(false);
   // Tracks whether the logout button is loading.
   const [logoutLoading, setLogoutLoading] = useState(false);
   // Ref so socket listeners can read latest roomState without stale closure.
@@ -371,7 +370,7 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
         return;
       }
 
-      socket.auth = { token: session.access_token };
+      // socket.auth resolves the latest session again for each handshake.
       socket.connect();
     }
 
@@ -385,10 +384,18 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
 
   // ── Socket event listeners ───────────────────────────────────────────────
   useEffect(() => {
+    let duplicateRetries = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearRetry = () => {
+      if (retryTimer !== null) clearTimeout(retryTimer);
+      retryTimer = null;
+    };
+
     function onConnect() {
       setConnStatus("connected");
       setFatalMsg(null);
-      retryDone.current = false;
+      duplicateRetries = 0;
+      clearRetry();
     }
 
     function onDisconnect() {
@@ -399,20 +406,25 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
       const msg = err.message;
 
       if (msg === "Unauthorized") {
+        clearRetry();
         socket.disconnect();
         router.push("/");
         return;
       }
 
       if (msg === "Already connected in another tab") {
-        if (!retryDone.current) {
-          retryDone.current = true;
-          setTimeout(() => {
+        if (retryTimer !== null) return;
+        if (duplicateRetries < 15) {
+          duplicateRetries++;
+          setConnStatus("connecting");
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
             if (socket.disconnected) socket.connect();
-          }, 500);
+          }, 3000);
         } else {
           setFatalMsg("You are already connected in another tab.");
           setConnStatus("offline");
+          socket.disconnect();
         }
         return;
       }
@@ -441,6 +453,7 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
       if (state.status === "ready" && !state.rematchRequired) setMatchResult(null);
 
       if (state.status !== "playing") {
+        setOpponentDisconnectDeadline(null);
         setMatchData(null);
         setStarting(false);
       }
@@ -467,6 +480,7 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
       }
 
       setRoomState(state);
+      roomStateRef.current = state;
     }
 
     function onRoomError(message: string) {
@@ -489,6 +503,8 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
         roomStateRef.current?.hostUsername ||
         "The host";
       setRoomState(null);
+      roomStateRef.current = null;
+      setOpponentDisconnectDeadline(null);
       setMatchData(null);
       setStarting(false);
       toast("Host left", {
@@ -508,13 +524,24 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
 
     function onMatchStarting(data: Omit<MatchData, "clientDeadline">) {
       setMatchData({ ...data, clientDeadline: captureMatchDeadline(data.endsAt, data.serverNow) });
+      setOpponentDisconnectDeadline(null);
       setMatchResult(null);
       setStarting(false);
     }
 
     function onMatchFinished(data: MatchResultData) {
+      setOpponentDisconnectDeadline(null);
       setMatchResult(data);
       router.refresh();
+    }
+
+    function onOpponentDisconnected({ seconds }: { seconds: number }) {
+      setOpponentDisconnectDeadline(performance.now() + Math.max(0, seconds) * 1000);
+    }
+
+    function onOpponentReconnected() {
+      setOpponentDisconnectDeadline(null);
+      toast.success("Opponent reconnected.", { duration: 3000 });
     }
 
     socket.on("connect", onConnect);
@@ -527,8 +554,11 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
     socket.on("room-closed", onRoomClosed);
     socket.on("match-starting", onMatchStarting);
     socket.on("match-finished", onMatchFinished);
+    socket.on("opponent-disconnected", onOpponentDisconnected);
+    socket.on("opponent-reconnected", onOpponentReconnected);
 
     return () => {
+      clearRetry();
       socket.off("connect", onConnect);
       socket.off("disconnect", onDisconnect);
       socket.off("connect_error", onConnectError);
@@ -539,6 +569,8 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
       socket.off("room-closed", onRoomClosed);
       socket.off("match-starting", onMatchStarting);
       socket.off("match-finished", onMatchFinished);
+      socket.off("opponent-disconnected", onOpponentDisconnected);
+      socket.off("opponent-reconnected", onOpponentReconnected);
     };
   }, [router]);
 
@@ -590,6 +622,7 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
 
   const handleLeave = useCallback(() => {
     socket.emit("leave-room");
+    setOpponentDisconnectDeadline(null);
     setRoomState(null);
     setMatchData(null);
     setStarting(false);
@@ -613,6 +646,12 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
   return (
     <div className="flex flex-col min-h-[100dvh] bg-background">
       <Toaster position="top-center" />
+      {fatalMsg && (
+        <div role="alert" className="flex items-center gap-2.5 border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs sm:text-sm text-destructive">
+          <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
+          <span>{fatalMsg}</span>
+        </div>
+      )}
 
       {/* Match result view (has priority over active match screen) */}
       {matchResult ? (
@@ -644,6 +683,7 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
           myRating={myRoomPlayer?.rating ?? rating}
           opponentUsername={opponentUsername}
           opponentRating={opponent?.rating}
+          opponentDisconnectDeadline={opponentDisconnectDeadline}
           statusPill={<StatusPill status={connStatus} />}
         />
       ) : inRoom ? (
@@ -699,17 +739,6 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
 
           {/* ── Main content area ───────────────────────────────────── */}
           <main className="flex-1 min-h-0 flex flex-col p-4 sm:p-6 lg:p-8 w-full max-w-7xl mx-auto">
-            {/* Fatal error banner */}
-            {fatalMsg && (
-              <div
-                role="alert"
-                className="mb-5 flex items-center gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs sm:text-sm text-destructive"
-              >
-                <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
-                <span>{fatalMsg}</span>
-              </div>
-            )}
-
             {/* 3-Column layout filling desktop width, stacked on mobile */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 flex-1 items-start">
               {/* ── Left Column: Player card with avatar, name, and records ── */}

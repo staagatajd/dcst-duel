@@ -232,6 +232,7 @@ interface MatchScreenProps {
   myRating?: number;
   opponentUsername: string;
   opponentRating?: number;
+  opponentDisconnectDeadline?: number | null;
   // Connection status pill — rendered inside our arena header.
   statusPill: React.ReactNode;
 }
@@ -245,6 +246,7 @@ export function MatchScreen({
   myRating,
   opponentUsername,
   opponentRating,
+  opponentDisconnectDeadline = null,
   statusPill,
 }: MatchScreenProps) {
   const { problem, clientDeadline } = matchData;
@@ -263,6 +265,17 @@ export function MatchScreen({
 
   const remainingSec = remainingMs / 1000;
   const timesUp = remainingSec <= 0;
+
+  const [opponentSeconds, setOpponentSeconds] = useState(0);
+  useEffect(() => {
+    if (opponentDisconnectDeadline === null) return;
+    const update = () => setOpponentSeconds(
+      Math.ceil(remainingMatchMs(opponentDisconnectDeadline) / 1000)
+    );
+    update();
+    const timer = setInterval(update, 250);
+    return () => clearInterval(timer);
+  }, [opponentDisconnectDeadline]);
 
   // Timer color — warning (amber) by default, destructive (red) under 10 s and at 0.
   let timerColor = "var(--warning)";
@@ -465,6 +478,17 @@ export function MatchScreen({
           </Button>
         </div>
       </header>
+
+      {opponentDisconnectDeadline !== null && (
+        <div role="status" aria-live="polite" className="flex items-center gap-2 border-b border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning shrink-0">
+          <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+          <span>
+            {opponentSeconds > 0
+              ? `Opponent disconnected. They have ${opponentSeconds} seconds to come back.`
+              : "Opponent disconnected. Waiting for the match result."}
+          </span>
+        </div>
+      )}
 
       {/* ════════════════════════════════════════════════════════════════
           PLAYERS BAR — slanted panels clustered closely around the center VS

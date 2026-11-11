@@ -1,0 +1,241 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const ts = require("typescript");
+
+// No browser, environment files, running server, or network requests are used.
+const project = path.resolve(__dirname, "../..");
+const compile = (file) => ts.transpileModule(fs.readFileSync(path.join(project, file), "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+    jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+}).outputText;
+const lobbyCode = compile("components/lobby-ui.tsx");
+const matchCode = compile("components/match-screen.tsx");
+const socketCode = compile("lib/socket.ts");
+const flush = () => new Promise(setImmediate);
+
+function socketMock() {
+  const listeners = new Map();
+  return {
+    connected: false, disconnected: true, connectCalls: 0, auth: () => {},
+    on(event, callback) {
+      if (!listeners.has(event)) listeners.set(event, new Set());
+      listeners.get(event).add(callback);
+    },
+    off(event, callback) { listeners.get(event)?.delete(callback); },
+    receive(event, data) {
+      if (event === "connect") { this.connected = true; this.disconnected = false; }
+      if (event === "disconnect") { this.connected = false; this.disconnected = true; }
+      for (const callback of listeners.get(event) ?? []) callback(data);
+    },
+    connect() { this.connectCalls++; },
+    disconnect() { this.connected = false; this.disconnected = true; },
+    emit() {},
+  };
+}
+
+function renderer(code, component, initialProps) {
+  const socket = socketMock(), timers = new Map(), slots = [], effects = [], toasts = [];
+  let now = 1000, cursor = 0, nextTimer = 1, props = initialProps;
+  const router = { visits: [], push(url) { this.visits.push(url); }, refresh() {} };
+  const supabase = { auth: {
+    async getSession() { return { data: { session: { access_token: "test-placeholder" } } }; },
+    onAuthStateChange() { return { data: { subscription: { unsubscribe() {} } } }; },
+  } };
+  const element = (type, props, key) => ({ type, props: props ?? {}, key });
+  const schedule = (callback, delay, repeat) => {
+    const id = nextTimer++;
+    timers.set(id, { callback, delay, repeat });
+    return id;
+  };
+  const react = {
+    useState(initial) {
+      const index = cursor++;
+      if (!(index in slots)) slots[index] = typeof initial === "function" ? initial() : initial;
+      return [slots[index], (value) => {
+        slots[index] = typeof value === "function" ? value(slots[index]) : value;
+      }];
+    },
+    useRef(initial) {
+      const index = cursor++;
+      if (!(index in slots)) slots[index] = { current: initial };
+      return slots[index];
+    },
+    useCallback(callback) { return callback; },
+    useEffect(callback, deps) {
+      const index = cursor++;
+      const previous = slots[index];
+      if (!previous || !deps || deps.some((value, i) => !Object.is(value, previous.deps[i]))) {
+        effects.push(() => {
+          previous?.cleanup?.();
+          slots[index] = { deps, cleanup: callback() };
+        });
+      }
+    },
+  };
+  const toast = Object.assign(() => {}, {
+    error: (message) => toasts.push({ error: message }),
+    success: (message, options) => toasts.push({ message, ...options }),
+  });
+  const exports = {};
+  vm.runInNewContext(code, {
+    exports, performance: { now: () => now },
+    setTimeout: (callback, delay) => schedule(callback, delay, false),
+    clearTimeout: (id) => timers.delete(id),
+    setInterval: (callback, delay) => schedule(callback, delay, true),
+    clearInterval: (id) => timers.delete(id),
+    require(name) {
+      if (name === "react/jsx-runtime") return { jsx: element, jsxs: element };
+      if (name === "react") return react;
+      if (name === "next/navigation") return { useRouter: () => router };
+      if (name === "next/link") return { default: "Link" };
+      if (name === "lucide-react") return new Proxy({}, { get: (_, name) => name });
+      if (name === "@/lib/supabase/client") return { createClient: () => supabase };
+      if (name === "@/lib/socket") return { socket };
+      if (name === "sonner") return { toast };
+      if (name === "@/lib/fonts") return { pressStart2P: { className: "font" } };
+      if (name === "@/lib/match-clock") return {
+        captureMatchDeadline: (endsAt, serverNow) => now + Math.max(0, endsAt - serverNow),
+        remainingMatchMs: (deadline) => Math.max(0, deadline - now),
+      };
+      if (name === "@/components/match-screen") return { MatchScreen: "MatchScreen" };
+      if (name === "@/components/result-screen") return { ResultScreen: "ResultScreen" };
+      if (name === "@/components/code-editor") return { CodeEditor: "CodeEditor" };
+      if (name === "@/components/arena-ui") return { ArenaHeader: "ArenaHeader", ArenaPlayersBar: "ArenaPlayersBar", initials: () => "ME" };
+      if (name === "@/components/ui/sonner") return { Toaster: "Toaster" };
+      if (name.startsWith("@/components/ui/")) return new Proxy({}, { get: (_, key) => key });
+      throw new Error(`Unexpected test import: ${name}`);
+    },
+  });
+  function render(nextProps = props) {
+    props = nextProps;
+    cursor = 0;
+    const tree = exports[component](props);
+    while (effects.length) effects.shift()();
+    return tree;
+  }
+  function unmount() { for (const slot of slots) slot?.cleanup?.(); }
+  function advance(ms) {
+    now += ms;
+    for (const [id, timer] of [...timers]) {
+      if (!timers.has(id)) continue;
+      if (!timer.repeat) timers.delete(id);
+      timer.callback();
+    }
+  }
+  return { socket, timers, router, toasts, render, unmount, advance, now: () => now };
+}
+
+function find(tree, predicate) {
+  if (Array.isArray(tree)) {
+    for (const child of tree) { const found = find(child, predicate); if (found) return found; }
+  } else if (tree && typeof tree === "object") {
+    if (predicate(tree)) return tree;
+    return find(tree.props?.children, predicate);
+  }
+}
+
+test("auth initialization waits for a handshake; each connection uses the latest token", async () => {
+  const socket = socketMock();
+  let token = "first-placeholder", requests = 0, clients = 0, fail = false;
+  vm.runInNewContext(socketCode, {
+    exports: {}, process: { env: {} },
+    require(name) {
+      if (name === "socket.io-client") return { io: () => socket };
+      if (name === "@/lib/supabase/client") return { createClient: () => { clients++; return { auth: {
+        async getSession() { requests++; if (fail) throw new Error("unavailable"); return { data: { session: { access_token: token } } }; },
+      } }; } };
+      throw new Error("Unexpected import");
+    },
+  });
+  assert.equal(clients, 0);
+  assert.equal(requests, 0);
+  const authenticate = () => new Promise((resolve) => socket.auth(resolve));
+  assert.equal((await authenticate()).token, token);
+  token = "second-placeholder";
+  assert.equal((await authenticate()).token, token);
+  assert.equal(requests, 2);
+  assert.equal(clients, 2);
+  fail = true;
+  assert.equal((await authenticate()).token, undefined);
+});
+
+test("duplicate connections retry 15 times at three-second intervals before a fatal banner", async () => {
+  const h = renderer(lobbyCode, "LobbyUI", { username: "me", wins: 0, losses: 0 });
+  const auth = h.socket.auth;
+  h.render(); await flush();
+  assert.equal(h.socket.auth, auth);
+  assert.equal(h.socket.connectCalls, 1);
+  for (let retry = 0; retry < 15; retry++) {
+    h.socket.receive("connect_error", new Error("Already connected in another tab"));
+    assert.equal(h.timers.size, 1);
+    assert.equal([...h.timers.values()][0].delay, 3000);
+    assert.equal(find(h.render(), (node) => node.props.children === "You are already connected in another tab."), undefined);
+    h.advance(3000);
+  }
+  assert.equal(h.socket.connectCalls, 16);
+  h.socket.receive("connect_error", new Error("Already connected in another tab"));
+  assert.ok(find(h.render(), (node) => node.props.children === "You are already connected in another tab."));
+  assert.equal(h.timers.size, 0);
+  h.unmount();
+});
+
+test("successful reconnect resets retries; unmount and unauthorized errors cancel retries", async () => {
+  const h = renderer(lobbyCode, "LobbyUI", { username: "me", wins: 0, losses: 0 });
+  h.render(); await flush();
+  h.socket.receive("connect_error", new Error("Already connected in another tab"));
+  h.socket.receive("connect");
+  assert.equal(h.timers.size, 0);
+  h.socket.receive("disconnect");
+  h.socket.receive("connect_error", new Error("Already connected in another tab"));
+  assert.equal(h.timers.size, 1);
+  h.socket.receive("connect_error", new Error("Unauthorized"));
+  assert.equal(h.timers.size, 0);
+  assert.deepEqual(h.router.visits, ["/"]);
+  h.socket.receive("connect_error", new Error("Already connected in another tab"));
+  const before = h.socket.connectCalls;
+  h.unmount(); h.advance(3000);
+  assert.equal(h.socket.connectCalls, before);
+});
+
+test("replayed match payloads rebuild the arena with the original deadline and restored opponent notices", async () => {
+  const h = renderer(lobbyCode, "LobbyUI", { username: "me", wins: 0, losses: 0 });
+  h.render(); await flush();
+  const payload = { roomCode: "ABCDEF", roundNumber: 1, endsAt: 900000, serverNow: 100000,
+    problem: { title: "Problem", description: "Public statement", samples: [] } };
+  h.socket.receive("room-state", { roomCode: "ABCDEF", status: "playing", hostUsername: "me", players: [{ username: "me" }, { username: "other" }] });
+  h.socket.receive("match-starting", payload);
+  const first = find(h.render(), (node) => node.type === "MatchScreen");
+  assert.equal(first.props.matchData.clientDeadline, 801000);
+  assert.equal(first.props.opponentUsername, "other");
+  h.advance(5000);
+  h.socket.receive("match-starting", { ...payload, serverNow: 105000 });
+  h.socket.receive("opponent-disconnected", { seconds: 12 });
+  const replay = find(h.render(), (node) => node.type === "MatchScreen");
+  assert.equal(replay.key, first.key);
+  assert.equal(replay.props.matchData.endsAt, payload.endsAt);
+  assert.equal(replay.props.matchData.clientDeadline, first.props.matchData.clientDeadline);
+  assert.equal(replay.props.opponentDisconnectDeadline, h.now() + 12000);
+  h.socket.receive("opponent-reconnected");
+  assert.equal(find(h.render(), (node) => node.type === "MatchScreen").props.opponentDisconnectDeadline, null);
+  assert.equal(h.toasts[0].message, "Opponent reconnected.");
+  assert.equal(h.toasts[0].duration, 3000);
+  h.unmount();
+});
+
+test("the match screen counts down the opponent grace period and removes the banner on return", () => {
+  const props = { matchData: { problem: { title: "Problem", description: "Public statement", samples: [] }, clientDeadline: 901000 },
+    onLeave() {}, myUsername: "me", myWins: 0, myLosses: 0, opponentUsername: "other", opponentDisconnectDeadline: 26000 };
+  const h = renderer(matchCode, "MatchScreen", props);
+  h.render();
+  assert.ok(find(h.render(), (node) => node.props.children === "Opponent disconnected. They have 25 seconds to come back."));
+  h.advance(5000);
+  assert.ok(find(h.render(), (node) => node.props.children === "Opponent disconnected. They have 20 seconds to come back."));
+  h.advance(20000);
+  assert.ok(find(h.render(), (node) => node.props.children === "Opponent disconnected. Waiting for the match result."));
+  const tree = h.render({ ...props, opponentDisconnectDeadline: null });
+  assert.equal(find(tree, (node) => node.props.role === "status"), undefined);
+  h.unmount(); assert.equal(h.timers.size, 0);
+});

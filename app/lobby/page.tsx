@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { connection } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { LobbyUI } from "@/components/lobby-ui";
 
@@ -13,6 +14,8 @@ export const instant = false;
  * the top bar (with connection status) and all Socket.IO logic.
  */
 export default async function LobbyPage() {
+  // Auth initialization reads the current time; run it only for a real request.
+  await connection();
   const supabase = await createClient();
 
   // Check if a user is logged in.

@@ -7,9 +7,22 @@ export interface RoomPlayer {
   username: string;
   socketId: string;
   rating?: number;
+  disconnected?: boolean;
+  disconnectDeadline?: number;
 }
 
 export type RoomStatus = "waiting" | "ready" | "playing";
+
+export interface MatchStartingPayload {
+  roomCode: string;
+  roundNumber: number;
+  problem: {
+    title: string;
+    description: string;
+    samples: { input: string; expectedOutput: string }[];
+  };
+  endsAt: number;
+}
 
 export interface Room {
   roomCode: string;
@@ -23,6 +36,8 @@ export interface Room {
   endsAt?: number;
   ending?: boolean;
   matchTimer?: ReturnType<typeof setTimeout>;
+  graceTimers?: Map<string, ReturnType<typeof setTimeout>>;
+  matchStarting?: MatchStartingPayload;
   pendingLeaves?: Set<string>;
   awaitingRematch?: boolean;
   rematchReady?: Set<string>;
@@ -38,6 +53,44 @@ export interface PublicRoomState {
 
 // In-memory room store: roomCode -> Room
 export const rooms = new Map<string, Room>();
+
+const DISCONNECT_GRACE_MS = 25_000;
+
+export function clearGraceTimers(room: Room): void {
+  for (const timer of room.graceTimers?.values() ?? []) clearTimeout(timer);
+  room.graceTimers?.clear();
+  delete room.graceTimers;
+  for (const player of room.players) delete player.disconnectDeadline;
+}
+
+/** Restore membership using only the identity verified by authMiddleware. */
+export function resumeRoom(io: Server, socket: Socket): void {
+  const room = getRoomByUserId(socket.data.userId);
+  const player = room?.players.find((p) => p.userId === socket.data.userId);
+  if (!room || !player?.disconnected) return;
+
+  const timer = room.graceTimers?.get(player.userId);
+  if (timer) clearTimeout(timer);
+  room.graceTimers?.delete(player.userId);
+  player.disconnected = false;
+  delete player.disconnectDeadline;
+  player.socketId = socket.id;
+  socket.data.rating = player.rating;
+  socket.join(room.roomCode);
+
+  const opponent = room.players.find((p) => p.userId !== player.userId);
+  if (opponent) io.to(opponent.socketId).emit("opponent-reconnected");
+  socket.emit("room-state", toRoomState(room));
+  if (room.status === "playing" && room.matchStarting) {
+    socket.emit("match-starting", { ...room.matchStarting, serverNow: Date.now() });
+    // Both players may have dropped; restore the remaining opponent countdown.
+    if (opponent?.disconnected && opponent.disconnectDeadline !== undefined) {
+      socket.emit("opponent-disconnected", {
+        seconds: Math.max(0, Math.ceil((opponent.disconnectDeadline - Date.now()) / 1000)),
+      });
+    }
+  }
+}
 
 interface RoomRateLimit {
   attempts: number[];
@@ -277,6 +330,45 @@ export async function handleLeaveRoom(
     return;
   }
 
+  const player = room.players.find((p) => p.userId === userId);
+  // A late disconnect from an old socket must not affect a restored player.
+  if (!player || player.socketId !== socket.id) return;
+
+  if (isDisconnect && room.status === "playing") {
+    if (player.disconnected) return;
+    player.disconnected = true;
+    if (room.ending) return;
+
+    player.disconnectDeadline = Date.now() + DISCONNECT_GRACE_MS;
+    const timers = (room.graceTimers ??= new Map());
+    const timer = setTimeout(async () => {
+      if (rooms.get(room.roomCode) !== room || timers.get(userId) !== timer ||
+          room.status !== "playing" || !player.disconnected) return;
+      timers.delete(userId);
+
+      // A disconnect can also happen while the match-start database write waits.
+      if (!room.matchId) {
+        clearGraceTimers(room);
+        for (const offline of [...room.players]) {
+          if (offline.disconnected) removeRoomPlayer(io, room, offline.userId);
+        }
+        return;
+      }
+      const opponent = room.players.find((p) => p.userId !== userId);
+      try {
+        await endMatch(io, room, opponent?.disconnected
+          ? { type: "abandoned" }
+          : { type: "forfeit", leaverUserId: userId });
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : "Disconnect cleanup failed");
+      }
+    }, DISCONNECT_GRACE_MS);
+    timers.set(userId, timer);
+    const opponent = room.players.find((p) => p.userId !== userId);
+    if (opponent) io.to(opponent.socketId).emit("opponent-disconnected", { seconds: 25 });
+    return;
+  }
+
   if (room.status === "playing" && room.matchId) {
     (room.pendingLeaves ??= new Set()).add(userId);
     await endMatch(io, room, { type: "forfeit", leaverUserId: userId });
@@ -300,6 +392,7 @@ export function removeRoomPlayer(io: Server, room: Room, userId: string): void {
 
   if (isHost) {
     // Host leaves: notify guest and delete the room
+    clearGraceTimers(room);
     const guest = room.players.find((p) => p.userId !== userId);
     if (guest) {
       io.to(guest.socketId).emit("room-closed", {
@@ -314,9 +407,16 @@ export function removeRoomPlayer(io: Server, room: Room, userId: string): void {
     rooms.delete(room.roomCode);
   } else {
     // Guest leaves: reset room status to waiting and broadcast updated state
+    const timer = room.graceTimers?.get(userId);
+    if (timer) clearTimeout(timer);
+    room.graceTimers?.delete(userId);
     room.players = room.players.filter((p) => p.userId !== userId);
     room.status = "waiting";
     socket?.leave(room.roomCode);
     io.to(room.roomCode).emit("room-state", toRoomState(room));
+    // Match setup may have been cancelled while the remaining host was offline.
+    for (const offline of [...room.players]) {
+      if (offline.disconnected) removeRoomPlayer(io, room, offline.userId);
+    }
   }
 }

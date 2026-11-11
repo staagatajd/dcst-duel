@@ -11,7 +11,7 @@ Object.assign(process.env, {
 });
 require("tsx/cjs");
 const { supabaseAdmin } = require("../src/db.ts");
-const { rooms, handleLeaveRoom, handleJoinRoom, toRoomState } = require("../src/rooms.ts");
+const { rooms, handleLeaveRoom, handleJoinRoom, toRoomState, resumeRoom, removeRoomPlayer } = require("../src/rooms.ts");
 const { endMatch } = require("../src/finish.ts");
 const { handleSubmitCode } = require("../src/submit.ts");
 const { MATCH_TIME_LIMIT_SECONDS, handleRematch, handleStartMatch } = require("../src/match.ts");
@@ -22,6 +22,7 @@ const originalSetTimeout = global.setTimeout;
 const originalClearTimeout = global.clearTimeout;
 const originalError = console.error;
 const originalFetch = global.fetch;
+let clearedTimers;
 
 function storedResult(args) {
   return {
@@ -42,12 +43,13 @@ beforeEach(() => {
   events = [];
   retries = [];
   rpcCalls = [];
+  clearedTimers = new Set();
   global.fetch = async (url) => {
     assert.ok(String(url).startsWith("http://127.0.0.1:1/submissions?"));
     return new Response(JSON.stringify({ status: { id: 3 }, compile_output: null }));
   };
-  global.setTimeout = (callback) => { retries.push(callback); return callback; };
-  global.clearTimeout = () => {};
+  global.setTimeout = (callback, delay) => { callback.delay = delay; retries.push(callback); return callback; };
+  global.clearTimeout = (timer) => clearedTimers.add(timer);
   console.error = () => {};
   const socket = (id) => ({
     id, connected: true, data: { userId: id, username: id },
@@ -65,6 +67,10 @@ beforeEach(() => {
     players: [host, guest].map((s) => ({ userId: s.id, username: s.id, socketId: s.id })),
     matchId: "match", problemId: "problem",
     endsAt: Date.now() + (MATCH_TIME_LIMIT_SECONDS - 5) * 1000,
+  };
+  room.matchStarting = {
+    roomCode: room.roomCode, roundNumber: 1, endsAt: room.endsAt,
+    problem: { title: "Test problem", description: "Test", samples: [{ input: "1", expectedOutput: "1" }] },
   };
   rooms.set(room.roomCode, room);
   query = async (table, request) => {
@@ -353,4 +359,221 @@ test("a rematch cannot repeat the previous problem if no alternative exists", as
   assert.equal(room.rematchReady.size, 0);
   assert.equal(events.some((e) => e.event === "match-starting"), false);
   assert.ok(events.some((e) => e.event === "room-error" && e.data.includes("No different problem")));
+});
+
+async function disconnectSocket(socket) {
+  socket.connected = false;
+  io.sockets.sockets.delete(socket.id);
+  await handleLeaveRoom(io, socket, true);
+}
+
+function reconnectSocket(original, id = `${original.id}-restored`) {
+  const socket = {
+    id, connected: true, data: { ...original.data }, joined: [],
+    emit: (event, data) => events.push({ target: id, event, data }),
+    join(code) { this.joined.push(code); }, leave() {},
+  };
+  io.sockets.sockets.set(id, socket);
+  resumeRoom(io, socket);
+  return socket;
+}
+
+test("disconnect preserves the match and reserves a 25-second grace period", async () => {
+  await disconnectSocket(guest);
+  assert.equal(room.players.length, 2);
+  assert.equal(room.status, "playing");
+  assert.equal(room.players[1].disconnected, true);
+  assert.equal(room.graceTimers.get("guest").delay, 25000);
+  assert.equal(rpcCalls.length, 0);
+  assert.deepEqual(events.find((event) => event.event === "opponent-disconnected"), {
+    target: "host", event: "opponent-disconnected", data: { seconds: 25 },
+  });
+});
+
+test("reconnect restores membership and the original public match with fresh server time", async () => {
+  const payload = room.matchStarting;
+  await disconnectSocket(guest);
+  const timer = room.graceTimers.get("guest");
+  const restored = reconnectSocket(guest);
+  assert.equal(room.players[1].socketId, restored.id);
+  assert.equal(room.players[1].disconnected, false);
+  assert.deepEqual(restored.joined, [room.roomCode]);
+  assert.ok(clearedTimers.has(timer));
+  assert.equal(room.graceTimers.size, 0);
+  assert.ok(events.some((event) => event.target === restored.id && event.event === "room-state"));
+  const replay = events.find((event) => event.target === restored.id && event.event === "match-starting");
+  assert.deepEqual(replay.data.problem, payload.problem);
+  assert.equal(replay.data.endsAt, payload.endsAt);
+  assert.equal(typeof replay.data.serverNow, "number");
+  assert.ok(events.some((event) => event.target === "host" && event.event === "opponent-reconnected"));
+  await timer();
+  await handleLeaveRoom(io, guest, true); // late event from the previous socket
+  assert.equal(room.players[1].disconnected, false);
+  assert.equal(rpcCalls.length, 0);
+});
+
+test("a stale grace callback cannot expire a newer disconnect", async () => {
+  await disconnectSocket(guest);
+  const oldTimer = room.graceTimers.get("guest");
+  const restored = reconnectSocket(guest);
+  await disconnectSocket(restored);
+  const newTimer = room.graceTimers.get("guest");
+  assert.notEqual(oldTimer, newTimer);
+  await oldTimer();
+  assert.equal(room.graceTimers.get("guest"), newTimer);
+  assert.equal(rpcCalls.length, 0);
+});
+
+test("a reconnecting player receives the opponent's remaining grace countdown", async () => {
+  await disconnectSocket(host);
+  await disconnectSocket(guest);
+  room.players[0].disconnectDeadline = Date.now() + 8000;
+  const restored = reconnectSocket(guest);
+  const notice = events.find((event) => event.target === restored.id && event.event === "opponent-disconnected");
+  assert.ok(notice.data.seconds > 0 && notice.data.seconds <= 8);
+  assert.equal(room.players[0].disconnected, true);
+});
+
+for (const startAge of [10, 70]) {
+  test(`grace expiry at match age ${startAge + 25}s preserves the first-minute rule`, async () => {
+    const originalNow = Date.now;
+    const base = originalNow();
+    room.endsAt = base + (MATCH_TIME_LIMIT_SECONDS - startAge) * 1000;
+    try {
+      Date.now = () => base;
+      await disconnectSocket(guest);
+      const timer = room.graceTimers.get("guest");
+      Date.now = () => base + 25000;
+      await timer();
+      assert.equal(rpcCalls.length, 1);
+      assert.equal(rpcCalls[0].p_end_reason, startAge < 35 ? "cancelled" : "forfeit");
+      assert.equal(rpcCalls[0].p_rated, startAge >= 35);
+      assert.equal(rpcCalls[0].p_winner_id, startAge < 35 ? null : "host");
+      assert.equal(room.status, "waiting");
+      assert.equal(room.players.length, 1);
+    } finally { Date.now = originalNow; }
+  });
+}
+
+test("both disconnected players abandon the match as an unrated cancellation", async () => {
+  room.endsAt = Date.now() + (MATCH_TIME_LIMIT_SECONDS - 100) * 1000;
+  await disconnectSocket(host);
+  await disconnectSocket(guest);
+  const hostTimer = room.graceTimers.get("host");
+  const guestTimer = room.graceTimers.get("guest");
+  await hostTimer();
+  assert.deepEqual(rpcCalls[0], {
+    p_match_id: "match", p_winner_id: null, p_is_draw: true,
+    p_end_reason: "cancelled", p_rated: false,
+  });
+  assert.ok(clearedTimers.has(guestTimer));
+  assert.equal(rooms.has(room.roomCode), false);
+  await guestTimer();
+  assert.equal(rpcCalls.length, 1);
+});
+
+test("explicit leave after reconnect forfeits immediately and cancels the grace timer", async () => {
+  room.endsAt = Date.now() + (MATCH_TIME_LIMIT_SECONDS - 70) * 1000;
+  await disconnectSocket(guest);
+  const timer = room.graceTimers.get("guest");
+  const restored = reconnectSocket(guest);
+  await handleLeaveRoom(io, restored);
+  assert.equal(rpcCalls[0].p_end_reason, "forfeit");
+  assert.ok(clearedTimers.has(timer));
+  assert.equal(room.matchStarting, undefined);
+  await timer();
+  assert.equal(rpcCalls.length, 1);
+});
+
+test("normal match completion clears grace timers and removes offline players", async () => {
+  await disconnectSocket(guest);
+  const timer = room.graceTimers.get("guest");
+  await endMatch(io, room, { type: "accepted", winnerUserId: "host" });
+  assert.ok(clearedTimers.has(timer));
+  assert.equal(room.graceTimers, undefined);
+  assert.equal(room.matchStarting, undefined);
+  assert.equal(room.status, "waiting");
+  await timer();
+  assert.equal(rpcCalls.length, 1);
+});
+
+test("deleting a room clears every grace timer", async () => {
+  await disconnectSocket(host);
+  await disconnectSocket(guest);
+  const timers = [...room.graceTimers.values()];
+  removeRoomPlayer(io, room, "host");
+  assert.equal(rooms.has(room.roomCode), false);
+  assert.ok(timers.every((timer) => clearedTimers.has(timer)));
+  for (const timer of timers) await timer();
+  assert.equal(rpcCalls.length, 0);
+});
+
+test("a disconnect while a result is being saved cannot replace the result", async () => {
+  let release;
+  rpc = (args) => new Promise((resolve) => { release = () => resolve({ data: storedResult(args), error: null }); });
+  const finishing = endMatch(io, room, { type: "accepted", winnerUserId: "host" });
+  await flush();
+  await disconnectSocket(guest);
+  assert.equal(room.graceTimers, undefined);
+  release();
+  await finishing;
+  assert.equal(rpcCalls.length, 1);
+  assert.equal(rpcCalls[0].p_end_reason, "accepted");
+  assert.equal(room.players.length, 1);
+});
+
+test("returning after grace expiry cannot undo a forfeit during a database retry", async () => {
+  room.endsAt = Date.now() + (MATCH_TIME_LIMIT_SECONDS - 70) * 1000;
+  await disconnectSocket(guest);
+  const timer = room.graceTimers.get("guest");
+  rpc = async () => ({ error: { message: "Temporary RPC failure" } });
+  await timer();
+  assert.equal(room.ending, true);
+  assert.equal(room.graceTimers, undefined);
+  const restored = reconnectSocket(guest);
+  rpc = async (args) => ({ data: storedResult(args), error: null });
+  room.matchTimer();
+  await flush();
+  assert.equal(rpcCalls.length, 2);
+  assert.equal(rpcCalls[1].p_end_reason, "forfeit");
+  assert.ok(events.some((event) => event.target === restored.id && event.event === "match-finished" && event.data.outcome === "loss"));
+});
+
+test("disconnect outside a match still removes the player immediately", async () => {
+  room.status = "ready";
+  delete room.matchId;
+  await disconnectSocket(guest);
+  assert.equal(room.players.length, 1);
+  assert.equal(room.graceTimers, undefined);
+  assert.equal(rpcCalls.length, 0);
+});
+
+test("expired disconnects while match creation waits cannot leak an offline room", async () => {
+  room.status = "ready";
+  delete room.matchId;
+  const normalQuery = query;
+  let release;
+  query = (table, request) => table === "problems" && request.columns === "id"
+    ? new Promise((resolve) => { release = () => resolve({ data: [{ id: "problem" }], error: null }); })
+    : normalQuery(table, request);
+  const starting = handleStartMatch(io, host);
+  await flush();
+  await disconnectSocket(guest);
+  await disconnectSocket(host);
+  await room.graceTimers.get("guest")();
+  assert.equal(rooms.has(room.roomCode), false);
+  release();
+  await starting;
+  assert.equal(events.some((event) => event.event === "match-starting"), false);
+});
+
+test("explicit guest leave during match setup cannot leave a disconnected host behind", async () => {
+  delete room.matchId;
+  await disconnectSocket(host);
+  const timer = room.graceTimers.get("host");
+  await handleLeaveRoom(io, guest);
+  assert.equal(rooms.has(room.roomCode), false);
+  assert.ok(clearedTimers.has(timer));
+  await timer();
+  assert.equal(rpcCalls.length, 0);
 });

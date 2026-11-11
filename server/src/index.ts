@@ -8,6 +8,7 @@ import {
   handleJoinRoom,
   handleLeaveRoom,
   getRoomByUserId,
+  resumeRoom,
 } from "./rooms";
 import { handleStartMatch, handleRematch } from "./match";
 import { handleSubmitCode } from "./submit";
@@ -38,6 +39,8 @@ const httpServer = http.createServer(app);
 
 // Socket.IO server configured with identical CORS origins
 const io = new Server(httpServer, {
+  pingInterval: 10000,
+  pingTimeout: 8000,
   cors: {
     origin: allowedOrigins,
   },
@@ -52,6 +55,7 @@ io.on("connection", (socket) => {
 
   // Track the active socket connection for this user
   connectedUsers.set(userId, socket.id);
+  resumeRoom(io, socket);
 
   // Guard: Any event other than create-room and join-room must be ignored
   // with a "room-error" if the sender is not in a room.
@@ -122,7 +126,7 @@ io.on("connection", (socket) => {
     );
   });
 
-  // Handle client disconnect (same cleanup as leave-room)
+  // Playing rooms retain disconnected players for the reconnect grace period.
   socket.on("disconnect", () => {
     if (connectedUsers.get(userId) === socket.id) {
       connectedUsers.delete(userId);

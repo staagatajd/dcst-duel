@@ -1,5 +1,5 @@
 import { Server } from "socket.io";
-import { Room, rooms, toRoomState, removeRoomPlayer } from "./rooms";
+import { Room, rooms, toRoomState, removeRoomPlayer, clearGraceTimers } from "./rooms";
 import { supabaseAdmin } from "./db";
 import { MATCH_TIME_LIMIT_SECONDS } from "./match";
 import { clearMatchState } from "./submit";
@@ -7,6 +7,7 @@ import { clearMatchState } from "./submit";
 export type EndMatchReason =
   | { type: "accepted"; winnerUserId: string }
   | { type: "time_up" }
+  | { type: "abandoned" }
   | { type: "forfeit"; leaverUserId: string };
 
 interface FinishMatchRpcResult {
@@ -65,6 +66,8 @@ function cleanupMatch(io: Server, room: Room, matchId: string): void {
   clearMatchState(matchId, userIds);
 
   if (rooms.get(room.roomCode) === room && room.matchId === matchId) {
+    clearGraceTimers(room);
+    delete room.matchStarting;
     room.status = room.players.length >= 2 ? "ready" : "waiting";
     delete room.matchId;
     room.lastProblemId = room.problemId;
@@ -77,7 +80,10 @@ function cleanupMatch(io: Server, room: Room, matchId: string): void {
       clearTimeout(room.matchTimer);
       delete room.matchTimer;
     }
-    const pendingLeaves = room.pendingLeaves;
+    const pendingLeaves = new Set(room.pendingLeaves);
+    for (const player of room.players) {
+      if (player.disconnected) pendingLeaves.add(player.userId);
+    }
     delete room.pendingLeaves;
     for (const userId of pendingLeaves ?? []) {
       removeRoomPlayer(io, room, userId);
@@ -102,6 +108,7 @@ export async function endMatch(
   }
 
   room.ending = true;
+  clearGraceTimers(room);
   if (room.matchTimer) {
     clearTimeout(room.matchTimer);
     room.matchTimer = undefined;
@@ -172,6 +179,11 @@ export async function endMatch(
             p_rated = true;
           }
         }
+      } else if (how.type === "abandoned") {
+        p_winner_id = null;
+        p_is_draw = true;
+        p_end_reason = "cancelled";
+        p_rated = false;
       } else if (how.type === "forfeit") {
         // Player left: if under 60 seconds have elapsed since start, cancel match
         const endsAt = room.endsAt ?? Date.now();

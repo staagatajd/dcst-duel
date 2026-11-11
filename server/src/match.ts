@@ -1,5 +1,5 @@
 import { Server, Socket } from "socket.io";
-import { getRoomByUserId, rooms, toRoomState } from "./rooms";
+import { getRoomByUserId, rooms, toRoomState, clearGraceTimers, removeRoomPlayer } from "./rooms";
 import { supabaseAdmin } from "./db";
 import { endMatch } from "./finish";
 
@@ -109,6 +109,11 @@ export async function handleStartMatch(
   const undoLock = () => {
     if (rooms.get(room.roomCode) === room && room.status === "playing") {
       room.status = previousStatus;
+      clearGraceTimers(room);
+      for (const player of [...room.players]) {
+        if (player.disconnected) removeRoomPlayer(io, room, player.userId);
+      }
+      if (rooms.get(room.roomCode) !== room) return;
       room.rematchReady?.clear();
       io.to(room.roomCode).emit("room-state", toRoomState(room));
     }
@@ -192,13 +197,13 @@ export async function handleStartMatch(
     room.roundNumber = (room.roundNumber ?? 0) + 1;
     delete room.awaitingRematch;
     delete room.rematchReady;
-    io.to(room.roomCode).emit("match-starting", {
+    room.matchStarting = {
       roomCode: room.roomCode,
       roundNumber: room.roundNumber,
       problem,
       endsAt,
-      serverNow: Date.now(),
-    });
+    };
+    io.to(room.roomCode).emit("match-starting", { ...room.matchStarting, serverNow: Date.now() });
     io.to(room.roomCode).emit("room-state", toRoomState(room));
 
     room.matchTimer = setTimeout(() => {
