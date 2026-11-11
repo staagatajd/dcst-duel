@@ -1,6 +1,9 @@
 import crypto from "crypto";
 import { Server, Socket } from "socket.io";
 import { endMatch } from "./finish";
+import { supabaseAdmin } from "./db";
+import { createReservation, releaseReservation, setHostAvailability, publishRooms, type WaitingMatch } from "./discovery";
+import { describeError } from "./errors";
 
 export interface RoomPlayer {
   userId: string;
@@ -25,6 +28,8 @@ export interface MatchStartingPayload {
 }
 
 export interface Room {
+  visibility?: "public" | "private";
+  reservationId?: string;
   roomCode: string;
   hostUserId: string;
   players: RoomPlayer[];
@@ -41,20 +46,22 @@ export interface Room {
   pendingLeaves?: Set<string>;
   awaitingRematch?: boolean;
   rematchReady?: Set<string>;
+  removals?: Map<string, Promise<void>>;
 }
 
 export interface PublicRoomState {
+  visibility: "public" | "private";
   roomCode: string;
   status: RoomStatus;
   hostUsername: string;
   rematchRequired: boolean;
-  players: { username: string; rating?: number; rematchReady: boolean }[];
+  players: { username: string; rating?: number; rematchReady: boolean; disconnected: boolean }[];
 }
 
 // In-memory room store: roomCode -> Room
 export const rooms = new Map<string, Room>();
 
-const DISCONNECT_GRACE_MS = 25_000;
+export const DISCONNECT_GRACE_MS = 45_000;
 
 export function clearGraceTimers(room: Room): void {
   for (const timer of room.graceTimers?.values() ?? []) clearTimeout(timer);
@@ -64,8 +71,13 @@ export function clearGraceTimers(room: Room): void {
 }
 
 /** Restore membership using only the identity verified by authMiddleware. */
-export function resumeRoom(io: Server, socket: Socket): void {
-  const room = getRoomByUserId(socket.data.userId);
+export async function resumeRoom(io: Server, socket: Socket): Promise<void> {
+  let room = getRoomByUserId(socket.data.userId);
+  const pending = room?.removals?.get(socket.data.userId);
+  if (pending) {
+    await pending;
+    room = getRoomByUserId(socket.data.userId);
+  }
   const player = room?.players.find((p) => p.userId === socket.data.userId);
   if (!room || !player?.disconnected) return;
 
@@ -81,6 +93,11 @@ export function resumeRoom(io: Server, socket: Socket): void {
   const opponent = room.players.find((p) => p.userId !== player.userId);
   if (opponent) io.to(opponent.socketId).emit("opponent-reconnected");
   socket.emit("room-state", toRoomState(room));
+  io.to(room.roomCode).emit("room-state", toRoomState(room));
+  if (room.hostUserId === player.userId && room.status !== "playing") {
+    await setHostAvailability(room, true);
+    if (room.visibility) await publishRooms(io);
+  }
   if (room.status === "playing" && room.matchStarting) {
     socket.emit("match-starting", { ...room.matchStarting, serverNow: Date.now() });
     // Both players may have dropped; restore the remaining opponent countdown.
@@ -160,6 +177,7 @@ const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
  */
 export function toRoomState(room: Room): PublicRoomState {
   return {
+    visibility: room.visibility ?? "private",
     roomCode: room.roomCode,
     status: room.status,
     hostUsername:
@@ -168,6 +186,7 @@ export function toRoomState(room: Room): PublicRoomState {
     players: room.players.map((p) => ({
       username: p.username,
       rating: p.rating,
+      disconnected: Boolean(p.disconnected),
       rematchReady: room.rematchReady?.has(p.userId) ?? false,
     })),
   };
@@ -204,7 +223,7 @@ export function generateRoomCode(): string {
 /**
  * Handle "create-room" event.
  */
-export function handleCreateRoom(io: Server, socket: Socket): void {
+export async function handleCreateRoom(io: Server, socket: Socket, payload?: { visibility?: unknown }): Promise<void> {
   const userId = socket.data.userId;
   const username = socket.data.username;
 
@@ -213,6 +232,15 @@ export function handleCreateRoom(io: Server, socket: Socket): void {
     return;
   }
   recordRoomAttempt(createRoomAttempts, userId);
+  if (payload !== undefined && (payload === null || typeof payload !== "object" || Array.isArray(payload))) {
+    socket.emit("room-error", "Invalid room settings");
+    return;
+  }
+  const visibility = payload?.visibility ?? "private";
+  if (visibility !== "private" && visibility !== "public") {
+    socket.emit("room-error", "Invalid room visibility");
+    return;
+  }
 
   // A player can only be in one room at a time
   if (getRoomByUserId(userId)) {
@@ -227,6 +255,7 @@ export function handleCreateRoom(io: Server, socket: Socket): void {
 
   const roomCode = generateRoomCode();
   const room: Room = {
+    visibility,
     roomCode,
     hostUserId: userId,
     players: [
@@ -240,21 +269,30 @@ export function handleCreateRoom(io: Server, socket: Socket): void {
     status: "waiting",
   };
 
+  await createReservation(room);
+  // The socket may have disconnected while its reservation was being saved.
+  if (!socket.connected) {
+    await releaseReservation(room, userId);
+    await publishRooms(io);
+    return;
+  }
   rooms.set(roomCode, room);
   socket.join(roomCode);
 
   socket.emit("room-created", { roomCode });
   io.to(roomCode).emit("room-state", toRoomState(room));
+  await publishRooms(io);
 }
 
 /**
  * Handle "join-room" event.
  */
-export function handleJoinRoom(
+export async function handleJoinRoom(
   io: Server,
   socket: Socket,
   payload: { roomCode?: string },
-): void {
+  publicOnly = false,
+): Promise<void> {
   const userId = socket.data.userId;
   const username = socket.data.username;
 
@@ -296,6 +334,26 @@ export function handleJoinRoom(
     failJoin(socket, "The match is still finishing");
     return;
   }
+  if (room.players.some((p) => p.userId === room.hostUserId && p.disconnected) ||
+      (publicOnly && room.visibility !== "public")) {
+    failJoin(socket, "Room is no longer available");
+    return;
+  }
+
+  const { data, error } = await supabaseAdmin.rpc("reserve_room_slot", {
+    p_player: userId, p_code: code, p_public_only: publicOnly,
+  });
+  if (error || !data) {
+    failJoin(socket, error?.message ?? "Room is full or no longer available");
+    await publishRooms(io);
+    return;
+  }
+  if (!socket.connected || rooms.get(code) !== room || room.players.length >= 2) {
+    await releaseReservation({ ...room, reservationId: (data as WaitingMatch).id }, userId);
+    failJoin(socket, "Room is no longer available");
+    await publishRooms(io);
+    return;
+  }
 
   // Add guest player to room
   room.players.push({
@@ -310,6 +368,7 @@ export function handleJoinRoom(
   socket.join(code);
   socket.emit("room-joined", { roomCode: code });
   io.to(code).emit("room-state", toRoomState(room));
+  await publishRooms(io);
 }
 
 /**
@@ -334,23 +393,29 @@ export async function handleLeaveRoom(
   // A late disconnect from an old socket must not affect a restored player.
   if (!player || player.socketId !== socket.id) return;
 
-  if (isDisconnect && room.status === "playing") {
+  if (isDisconnect) {
     if (player.disconnected) return;
     player.disconnected = true;
+    io.to(room.roomCode).emit("room-state", toRoomState(room));
     if (room.ending) return;
 
     player.disconnectDeadline = Date.now() + DISCONNECT_GRACE_MS;
     const timers = (room.graceTimers ??= new Map());
     const timer = setTimeout(async () => {
       if (rooms.get(room.roomCode) !== room || timers.get(userId) !== timer ||
-          room.status !== "playing" || !player.disconnected) return;
+          !player.disconnected) return;
       timers.delete(userId);
+
+      if (room.status !== "playing") {
+        await removeOfflinePlayer(io, room, userId);
+        return;
+      }
 
       // A disconnect can also happen while the match-start database write waits.
       if (!room.matchId) {
         clearGraceTimers(room);
         for (const offline of [...room.players]) {
-          if (offline.disconnected) removeRoomPlayer(io, room, offline.userId);
+          if (offline.disconnected) await removeRoomPlayer(io, room, offline.userId);
         }
         return;
       }
@@ -365,7 +430,12 @@ export async function handleLeaveRoom(
     }, DISCONNECT_GRACE_MS);
     timers.set(userId, timer);
     const opponent = room.players.find((p) => p.userId !== userId);
-    if (opponent) io.to(opponent.socketId).emit("opponent-disconnected", { seconds: 25 });
+    if (opponent) io.to(opponent.socketId).emit("opponent-disconnected", { seconds: DISCONNECT_GRACE_MS / 1000 });
+    if (room.hostUserId === userId && room.status !== "playing") {
+      // Hide the room while retaining membership through the grace period.
+      await setHostAvailability(room, false);
+      if (room.visibility) await publishRooms(io);
+    }
     return;
   }
 
@@ -375,15 +445,120 @@ export async function handleLeaveRoom(
     // Completion owns cleanup, including leaves queued during a database retry.
     return;
   }
+  if (room.status === "playing" && room.reservationId) {
+    // Match activation may already be committing. Completion owns the release
+    // once its ID is known, rather than racing a guest-slot release against it.
+    (room.pendingLeaves ??= new Set()).add(userId);
+    return;
+  }
 
-  removeRoomPlayer(io, room, userId);
+  await removeRoomPlayer(io, room, userId);
+}
+
+async function removeOfflinePlayer(io: Server, room: Room, userId: string): Promise<void> {
+  if (rooms.get(room.roomCode) !== room ||
+      !room.players.find((p) => p.userId === userId)?.disconnected) return;
+  try { await removeRoomPlayer(io, room, userId); }
+  catch (error) {
+    console.error(error);
+    const timer = setTimeout(() => { void removeOfflinePlayer(io, room, userId); }, 3000);
+    (room.graceTimers ??= new Map()).set(userId, timer);
+  }
+}
+
+/** Rebuild waiting membership from PostgreSQL before enabling matchmaking. */
+export async function recoverWaitingRooms(io: Server): Promise<void> {
+  const { error: expiredError } = await supabaseAdmin.rpc("expire_waiting_rooms");
+  if (expiredError) throw new Error(`Waiting-room expiry failed: ${describeError(expiredError)}. Verify the public-room migration is applied`);
+  const { data, error } = await supabaseAdmin.from("matches")
+    .select("id, room_code, player1_id, player2_id, problem_id, visibility, expires_at, host:profiles!matches_player1_id_fkey(username,rating), guest:profiles!matches_player2_id_fkey(username,rating)")
+    .eq("status", "waiting").not("room_code", "is", null).limit(500);
+  if (error) throw new Error(`Waiting-room recovery query failed: ${describeError(error)}`);
+  const recovered: Room[] = [];
+  for (const row of data ?? []) {
+    const host = row.host as unknown as { username: string; rating: number };
+    const guest = row.guest as unknown as { username: string; rating: number } | null;
+    const room: Room = {
+      roomCode: row.room_code, hostUserId: row.player1_id,
+      visibility: row.visibility, reservationId: row.id, problemId: row.problem_id,
+      status: row.player2_id ? "ready" : "waiting",
+      players: [{ userId: row.player1_id, ...host, socketId: "", disconnected: true }],
+    };
+    if (row.player2_id && guest) room.players.push({
+      userId: row.player2_id, ...guest, socketId: "", disconnected: true,
+    });
+    const { error: updateError } = await supabaseAdmin.from("matches").update({
+      host_available: false, expires_at: new Date(Date.now() + DISCONNECT_GRACE_MS).toISOString(),
+    }).eq("id", row.id).eq("status", "waiting");
+    if (updateError) throw new Error(`Waiting-room recovery update failed: ${describeError(updateError)}`);
+    recovered.push(room);
+  }
+  // Do not publish a partially recovered cache or leave grace timers behind
+  // when a later database operation fails and initialization must retry.
+  for (const room of recovered) {
+    const previous = rooms.get(room.roomCode);
+    if (previous) clearGraceTimers(previous);
+    rooms.set(room.roomCode, room);
+    room.graceTimers = new Map();
+    for (const player of room.players) {
+      player.disconnectDeadline = Date.now() + DISCONNECT_GRACE_MS;
+      const timer = setTimeout(() => { void removeOfflinePlayer(io, room, player.userId); }, DISCONNECT_GRACE_MS);
+      room.graceTimers.set(player.userId, timer);
+    }
+  }
+}
+
+/** Renew connected hosts' leases, expire abandoned records, and reconcile cache. */
+export async function maintainWaitingRooms(io: Server): Promise<void> {
+  for (const room of rooms.values()) {
+    if (room.visibility && !room.reservationId && room.status === "waiting" && !room.awaitingRematch) {
+      // A guest can leave a finished round while the database is unavailable.
+      // Retry creating the host's next waiting record without reopening history.
+      await createReservation(room);
+      const host = room.players.find((p) => p.userId === room.hostUserId);
+      if (host?.disconnected) await setHostAvailability(room, false);
+    }
+    if (room.reservationId && room.status !== "playing") {
+      const hostAvailable = room.players.some((p) => p.userId === room.hostUserId && !p.disconnected);
+      await setHostAvailability(room, hostAvailable);
+    }
+  }
+  const { error } = await supabaseAdmin.rpc("expire_waiting_rooms");
+  if (error) throw error;
+  const { data, error: readError } = await supabaseAdmin.from("matches")
+    .select("id").eq("status", "waiting").limit(500);
+  if (readError) throw readError;
+  const live = new Set((data ?? []).map((row) => row.id));
+  for (const room of rooms.values()) {
+    if (!room.reservationId || room.status === "playing" || live.has(room.reservationId)) continue;
+    clearGraceTimers(room);
+    for (const player of room.players) {
+      io.to(player.socketId).emit("room-closed", { reason: "Room expired", hostUsername: "The room" });
+      io.sockets.sockets.get(player.socketId)?.leave(room.roomCode);
+    }
+    rooms.delete(room.roomCode);
+  }
+  await publishRooms(io);
 }
 
 /** Remove a player only after any active match has been saved. */
-export function removeRoomPlayer(io: Server, room: Room, userId: string): void {
+export async function removeRoomPlayer(io: Server, room: Room, userId: string): Promise<void> {
+  const existing = room.removals?.get(userId);
+  if (existing) return existing;
+  const operation = removePlayer(io, room, userId);
+  (room.removals ??= new Map()).set(userId, operation);
+  try { await operation; }
+  finally { room.removals?.delete(userId); }
+}
+
+async function removePlayer(io: Server, room: Room, userId: string): Promise<void> {
   if (rooms.get(room.roomCode) !== room) return;
   const player = room.players.find((p) => p.userId === userId);
   if (!player) return;
+  if (room.reservationId) {
+    await releaseReservation(room, userId);
+    if (rooms.get(room.roomCode) !== room) return;
+  }
   const socket = io.sockets.sockets.get(player.socketId);
   // Consent never carries over to a different opponent.
   delete room.awaitingRematch;
@@ -412,11 +587,26 @@ export function removeRoomPlayer(io: Server, room: Room, userId: string): void {
     room.graceTimers?.delete(userId);
     room.players = room.players.filter((p) => p.userId !== userId);
     room.status = "waiting";
+    // A guest leaving a completed round gives the host a fresh reservation.
     socket?.leave(room.roomCode);
+    if (!room.reservationId && room.visibility) {
+      try {
+        await createReservation(room);
+        if (room.players.some((p) => p.userId === room.hostUserId && p.disconnected)) {
+          await setHostAvailability(room, false);
+        }
+      } catch {
+        io.to(room.roomCode).emit("room-error", "Could not reopen room. Retrying…");
+      }
+    }
     io.to(room.roomCode).emit("room-state", toRoomState(room));
     // Match setup may have been cancelled while the remaining host was offline.
     for (const offline of [...room.players]) {
-      if (offline.disconnected) removeRoomPlayer(io, room, offline.userId);
+      if (offline.disconnected && (!room.visibility ||
+          (offline.disconnectDeadline !== undefined && offline.disconnectDeadline <= Date.now()))) {
+        await removeRoomPlayer(io, room, offline.userId);
+      }
     }
   }
+  if (room.visibility) await publishRooms(io);
 }

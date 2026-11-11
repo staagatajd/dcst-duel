@@ -12,13 +12,14 @@ npx supabase db push --dry-run
 npx supabase db push
 ```
 
-The latest migration is `20261111010000_draws_keep_rating.sql`; apply it to make draws preserve ratings. Keep the earlier floor fix too. Keep the original
+The latest migration is `20261111100000_public_rooms.sql`; see [public-room testing and deployment](public-rooms.md). The earlier `20261111010000_draws_keep_rating.sql` makes draws preserve ratings. Keep the earlier floor fix too. Keep the original
 winner/rating migration too; a fresh database needs both. Restart the Socket.IO
 server after updating the code.
 
-The current testing limit in `server/src/match.ts` is 90 seconds. To test a
-forfeit, leave after 60 seconds and before the 90-second timer expires. Restore
-`15 * 60` for normal play. The cancellation boundary stays 60 seconds.
+The limit in `server/src/match.ts` is 15 minutes. To test a forfeit, leave after
+60 seconds and before the match timer expires. The disconnect grace period is
+45 seconds for both waiting and playing rooms. The cancellation boundary stays
+60 seconds.
 
 ## Test checklist
 

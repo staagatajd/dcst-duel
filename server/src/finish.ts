@@ -3,6 +3,7 @@ import { Room, rooms, toRoomState, removeRoomPlayer, clearGraceTimers } from "./
 import { supabaseAdmin } from "./db";
 import { MATCH_TIME_LIMIT_SECONDS } from "./match";
 import { clearMatchState } from "./submit";
+import { publishRooms } from "./discovery";
 
 export type EndMatchReason =
   | { type: "accepted"; winnerUserId: string }
@@ -61,7 +62,7 @@ function getBestSubmission(
 /**
  * Clean up match state and in-memory counters.
  */
-function cleanupMatch(io: Server, room: Room, matchId: string): void {
+async function cleanupMatch(io: Server, room: Room, matchId: string): Promise<void> {
   const userIds = room.players.map((p) => p.userId);
   clearMatchState(matchId, userIds);
 
@@ -70,6 +71,7 @@ function cleanupMatch(io: Server, room: Room, matchId: string): void {
     delete room.matchStarting;
     room.status = room.players.length >= 2 ? "ready" : "waiting";
     delete room.matchId;
+    delete room.reservationId;
     room.lastProblemId = room.problemId;
     delete room.problemId;
     delete room.endsAt;
@@ -86,7 +88,7 @@ function cleanupMatch(io: Server, room: Room, matchId: string): void {
     }
     delete room.pendingLeaves;
     for (const userId of pendingLeaves ?? []) {
-      removeRoomPlayer(io, room, userId);
+      await removeRoomPlayer(io, room, userId);
     }
     if (rooms.get(room.roomCode) === room) {
       io.to(room.roomCode).emit("room-state", toRoomState(room));
@@ -293,7 +295,8 @@ export async function endMatch(
       }
 
       // 5. Cleanup match state
-      cleanupMatch(io, room, matchId);
+      await cleanupMatch(io, room, matchId);
+      if (room.visibility) await publishRooms(io);
     } catch (error: unknown) {
       console.error(error instanceof Error ? error.message : String(error));
       if (rooms.get(room.roomCode) !== room || room.matchId !== matchId) return;

@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "./db";
 import { rooms } from "./rooms";
+import { describeError } from "./errors";
 
 export async function cancelStaleMatches(maxAgeMinutes?: number): Promise<void> {
   try {
@@ -24,8 +25,7 @@ export async function cancelStaleMatches(maxAgeMinutes?: number): Promise<void> 
 
       const { data, error } = await query;
       if (error) {
-        console.error(error.message);
-        return;
+        throw new Error(`Could not read orphaned matches: ${describeError(error)}`);
       }
 
       matchIds.push(...(data ?? []).map((match) => match.id as string));
@@ -50,17 +50,17 @@ export async function cancelStaleMatches(maxAgeMinutes?: number): Promise<void> 
         });
 
         if (error) {
-          console.error(error.message);
+          throw error;
         } else {
           cancelledCount++;
         }
       } catch (error) {
-        console.error(error instanceof Error ? error.message : "Match cleanup failed");
+        throw new Error(`Could not cancel orphaned match ${id}: ${describeError(error)}`);
       }
     }
 
     console.log(`Cancelled stale matches: ${cancelledCount}`);
   } catch (error) {
-    console.error(error instanceof Error ? error.message : "Match cleanup failed");
+    throw new Error(`Match cleanup failed: ${describeError(error)}`);
   }
 }

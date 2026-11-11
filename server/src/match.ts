@@ -2,6 +2,7 @@ import { Server, Socket } from "socket.io";
 import { getRoomByUserId, rooms, toRoomState, clearGraceTimers, removeRoomPlayer } from "./rooms";
 import { supabaseAdmin } from "./db";
 import { endMatch } from "./finish";
+import { publishRooms } from "./discovery";
 
 export const MATCH_TIME_LIMIT_SECONDS = 15 * 60;
 
@@ -89,6 +90,10 @@ export async function handleStartMatch(
     socket.emit("room-error", "Waiting for an opponent");
     return;
   }
+  if (room.players.some((player) => player.disconnected)) {
+    socket.emit("room-error", "Waiting for both players to reconnect");
+    return;
+  }
 
   // Guard 4: don't start the same match twice.
   if (room.status === "playing") {
@@ -106,13 +111,16 @@ export async function handleStartMatch(
   const previousStatus = room.status;
   room.status = "playing";
 
-  const undoLock = () => {
+  const undoLock = async () => {
     if (rooms.get(room.roomCode) === room && room.status === "playing") {
       room.status = previousStatus;
-      clearGraceTimers(room);
+      if (!room.visibility) clearGraceTimers(room);
       for (const player of [...room.players]) {
-        if (player.disconnected) removeRoomPlayer(io, room, player.userId);
+        if ((!room.visibility && player.disconnected) || room.pendingLeaves?.has(player.userId)) {
+          await removeRoomPlayer(io, room, player.userId);
+        }
       }
+      delete room.pendingLeaves;
       if (rooms.get(room.roomCode) !== room) return;
       room.rematchReady?.clear();
       io.to(room.roomCode).emit("room-state", toRoomState(room));
@@ -120,7 +128,7 @@ export async function handleStartMatch(
   };
 
   try {
-    const problemId = await pickRandomProblemId(room.lastProblemId);
+    const problemId = room.reservationId ? room.problemId : await pickRandomProblemId(room.lastProblemId);
 
     // The room may have changed while we waited (a player left).
     // If so, stop quietly. The leave code already fixed the status.
@@ -133,18 +141,17 @@ export async function handleStartMatch(
     }
 
     if (!problemId) {
-      undoLock();
+      await undoLock();
       io.to(room.roomCode).emit("room-error", room.lastProblemId
         ? "No different problem available. Add another problem before starting a rematch."
         : "No problems available");
       return;
     }
 
-    // Load the problem for both players BEFORE saving any database row.
-    // If this fails, we leave no match row behind.
+    // Load only the public problem payload before activating the reservation.
     const problem = await loadProblemForPlayers(problemId);
     if (!problem) {
-      undoLock();
+      await undoLock();
       socket.emit("room-error", "Could not start the match");
       return;
     }
@@ -152,7 +159,7 @@ export async function handleStartMatch(
     // The host is player 1. The other player is player 2.
     const guest = room.players.find((p) => p.userId !== room.hostUserId);
     if (!guest) {
-      undoLock();
+      await undoLock();
       return;
     }
 
@@ -161,39 +168,54 @@ export async function handleStartMatch(
     const endsAt = startedAt.getTime() + MATCH_TIME_LIMIT_SECONDS * 1000;
 
     // Save the match in the database.
-    const { data: match, error: insertError } = await supabaseAdmin
-      .from("matches")
-      .insert({
+    const fields = {
         problem_id: problemId,
         player1_id: room.hostUserId,
         player2_id: guest.userId,
         status: "in_progress",
         match_time_limit_seconds: MATCH_TIME_LIMIT_SECONDS,
         started_at: startedAt.toISOString(),
-      })
-      .select("id")
-      .single();
+        room_code: room.roomCode,
+        visibility: room.visibility ?? "private",
+        host_available: false,
+      };
+    const query = room.reservationId
+      ? supabaseAdmin.from("matches").update(fields).eq("id", room.reservationId)
+          .eq("status", "waiting").eq("player1_id", room.hostUserId)
+          .eq("player2_id", guest.userId).gt("expires_at", startedAt.toISOString())
+      : supabaseAdmin.from("matches").insert(fields);
+    const { data: match, error: insertError } = await query.select("id").single();
 
     if (insertError || !match) {
-      undoLock();
+      await undoLock();
       socket.emit("room-error", "Could not start the match");
       return;
     }
 
-    // The room may have changed again while we waited.
-    // If so, delete the row we just saved so no orphan is left.
+    // The room may have changed again while we waited. Cancel the saved row
+    // through the shared completion RPC so no active orphan is left.
     if (
       rooms.get(room.roomCode) !== room ||
       room.status !== "playing" ||
       room.players.length < 2
     ) {
-      await supabaseAdmin.from("matches").delete().eq("id", match.id);
+      await supabaseAdmin.rpc("finish_match", {
+        p_match_id: match.id, p_winner_id: null, p_is_draw: true,
+        p_end_reason: "cancelled", p_rated: false,
+      });
       return;
     }
 
     room.problemId = problemId;
     room.matchId = match.id as string;
+    room.reservationId = match.id as string;
     room.endsAt = endsAt;
+    if (room.pendingLeaves?.size) {
+      const leaver = room.pendingLeaves.values().next().value as string;
+      await endMatch(io, room, room.pendingLeaves.size === 2
+        ? { type: "abandoned" } : { type: "forfeit", leaverUserId: leaver });
+      return;
+    }
     room.roundNumber = (room.roundNumber ?? 0) + 1;
     delete room.awaitingRematch;
     delete room.rematchReady;
@@ -205,6 +227,7 @@ export async function handleStartMatch(
     };
     io.to(room.roomCode).emit("match-starting", { ...room.matchStarting, serverNow: Date.now() });
     io.to(room.roomCode).emit("room-state", toRoomState(room));
+    if (room.visibility) await publishRooms(io);
 
     room.matchTimer = setTimeout(() => {
       endMatch(io, room, { type: "time_up" }).catch((err) => {
@@ -216,7 +239,7 @@ export async function handleStartMatch(
     }, room.endsAt - Date.now() + 1000);
   } catch {
     // Unexpected error: undo the lock so the host can try again.
-    undoLock();
+    await undoLock();
     socket.emit("room-error", "Could not start the match");
   }
 }

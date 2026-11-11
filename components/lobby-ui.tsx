@@ -36,17 +36,27 @@ import {
 type ConnStatus = "connecting" | "connected" | "offline";
 
 interface Player {
+  disconnected?: boolean;
   username: string;
   rating?: number;
   rematchReady?: boolean;
 }
 
 interface RoomState {
+  visibility?: "public" | "private";
   roomCode: string;
   status: "waiting" | "ready" | "playing";
   hostUsername: string;
   players: Player[];
   rematchRequired?: boolean;
+}
+
+interface DiscoverableRoom {
+  roomCode: string;
+  hostUsername: string;
+  problemTitle: string;
+  mode: string;
+  playerCount: number;
 }
 
 // ── Connection status pill ─────────────────────────────────────────────────
@@ -192,7 +202,7 @@ function WaitingRoom({
             {/* Status section */}
             <div className="flex flex-col gap-1">
               <h2 className="font-semibold text-base sm:text-lg text-foreground">
-                Room
+                {roomState.visibility === "public" ? "Public room" : "Private room"}
               </h2>
               <p className="text-xs sm:text-sm text-muted-foreground">
                 {matchStarting ? "Match starting…" : statusText}
@@ -243,7 +253,7 @@ function WaitingRoom({
                 >
                   <div className="flex items-center gap-2.5">
                     <span
-                      className="size-2 rounded-full bg-success shrink-0"
+                      className={`size-2 rounded-full shrink-0 ${p.disconnected ? "bg-warning" : "bg-success"}`}
                       aria-hidden="true"
                     />
                     <span className="font-medium">{p.username}</span>
@@ -254,7 +264,7 @@ function WaitingRoom({
                     )}
                   </div>
                   <span className="text-xs text-muted-foreground font-mono">
-                    Ready
+                    {p.disconnected ? "Reconnecting…" : "Ready"}
                   </span>
                 </div>
               ))}
@@ -275,7 +285,7 @@ function WaitingRoom({
                 isHost ? (
                   <Button
                     onClick={onStart}
-                    disabled={roomState.players.length < 2 || starting}
+                    disabled={connStatus !== "connected" || roomState.players.length < 2 || roomState.players.some((p) => p.disconnected) || starting}
                     className="w-full min-h-[44px] text-sm font-semibold cursor-pointer bg-primary text-primary-foreground hover:bg-primary/90 shadow-xs"
                   >
                     {starting ? (
@@ -344,6 +354,20 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
 
   const [code, setCode] = useState("");
   const [joinError, setJoinError] = useState<string | null>(null);
+  const [visibility, setVisibility] = useState<"private" | "public">("private");
+  const [publicRooms, setPublicRooms] = useState<DiscoverableRoom[]>([]);
+  const [roomsLoading, setRoomsLoading] = useState(true);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const [pendingRoom, setPendingRoom] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!pendingRoom) return;
+    const timer = setTimeout(() => {
+      setPendingRoom(null);
+      setRoomError("Room request timed out. Reconnect or try again.");
+    }, 15_000);
+    return () => clearTimeout(timer);
+  }, [pendingRoom]);
 
   // Tracks whether the logout button is loading.
   const [logoutLoading, setLogoutLoading] = useState(false);
@@ -396,14 +420,30 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
       setFatalMsg(null);
       duplicateRetries = 0;
       clearRetry();
+      setRoomsLoading(true);
+      setDiscoveryError(null);
+      socket.emit("rooms:get");
     }
 
     function onDisconnect() {
       setConnStatus("offline");
+      setPendingRoom(null);
+      setRoomsLoading(true);
     }
 
     function onConnectError(err: Error) {
       const msg = err.message;
+
+      if ((err as Error & { data?: { retryable?: boolean } }).data?.retryable) {
+        setConnStatus("connecting");
+        if (retryTimer === null) {
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            if (socket.disconnected) socket.connect();
+          }, 3000);
+        }
+        return;
+      }
 
       if (msg === "Unauthorized") {
         clearRetry();
@@ -433,6 +473,7 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
     }
 
     function onRoomCreated({ roomCode }: { roomCode: string }) {
+      setPendingRoom(null);
       setRoomState({ roomCode, status: "waiting", hostUsername: "", players: [] });
       setRoomError(null);
       setMatchData(null);
@@ -440,6 +481,7 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
     }
 
     function onRoomJoined({ roomCode }: { roomCode: string }) {
+      setPendingRoom(null);
       setRoomState({ roomCode, status: "waiting", hostUsername: "", players: [] });
       setRoomError(null);
       setMatchData(null);
@@ -484,6 +526,7 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
     }
 
     function onRoomError(message: string) {
+      setPendingRoom(null);
       if (roomStateRef.current !== null) {
         toast.error(message);
       } else {
@@ -493,6 +536,7 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
     }
 
     function onRoomClosed({
+      reason,
       hostUsername,
     }: {
       reason: string;
@@ -507,8 +551,9 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
       setOpponentDisconnectDeadline(null);
       setMatchData(null);
       setStarting(false);
-      toast("Host left", {
-        description: `${hostName} left the room`,
+      setPendingRoom(null);
+      toast(reason === "Room expired" ? "Room expired" : "Host left", {
+        description: reason === "Room expired" ? "This room is no longer available. Create or join another room." : `${hostName} left the room`,
         duration: 6000,
         closeButton: true,
         icon: <TriangleAlert className="size-4 text-warning" aria-hidden="true" />,
@@ -544,7 +589,29 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
       toast.success("Opponent reconnected.", { duration: 3000 });
     }
 
+    function onRoomsList(list: DiscoverableRoom[]) {
+      setPublicRooms(list);
+      setRoomsLoading(false);
+      setDiscoveryError(null);
+    }
+    function onRoomsError(message: string) {
+      setRoomsLoading(false);
+      setDiscoveryError(message);
+    }
+    function onRoomReset() {
+      if (roomStateRef.current) toast.error("Your previous room is no longer available.");
+      roomStateRef.current = null;
+      setRoomState(null);
+      setMatchData(null);
+      setMatchResult(null);
+      setStarting(false);
+      setPendingRoom(null);
+    }
+
     socket.on("connect", onConnect);
+    socket.on("rooms:list", onRoomsList);
+    socket.on("rooms:error", onRoomsError);
+    socket.on("room-reset", onRoomReset);
     socket.on("disconnect", onDisconnect);
     socket.on("connect_error", onConnectError);
     socket.on("room-created", onRoomCreated);
@@ -560,6 +627,9 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
     return () => {
       clearRetry();
       socket.off("connect", onConnect);
+      socket.off("rooms:list", onRoomsList);
+      socket.off("rooms:error", onRoomsError);
+      socket.off("room-reset", onRoomReset);
       socket.off("disconnect", onDisconnect);
       socket.off("connect_error", onConnectError);
       socket.off("room-created", onRoomCreated);
@@ -599,8 +669,9 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
   // ── Room actions ─────────────────────────────────────────────────────────
   const handleCreate = useCallback(() => {
     setRoomError(null);
-    socket.emit("create-room");
-  }, []);
+    setPendingRoom("create");
+    socket.emit("create-room", { visibility });
+  }, [visibility]);
 
   const handleJoin = useCallback(
     (e: React.FormEvent<HTMLFormElement>) => {
@@ -615,6 +686,7 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
       }
       setJoinError(null);
       setRoomError(null);
+      setPendingRoom(code);
       socket.emit("join-room", { roomCode: code });
     },
     [code]
@@ -806,6 +878,41 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
 
               {/* ── Center Column: Create Room and Join Room cards ── */}
               <div className="lg:col-span-6 xl:col-span-6 flex flex-col gap-5 sm:gap-6">
+                <section aria-labelledby="public-rooms-title" className="rounded-xl border border-border bg-[#12151D] shadow-xs overflow-hidden">
+                  <div className="flex items-center justify-between gap-3 px-4 py-3 bg-muted/50 border-b border-border">
+                    <h2 id="public-rooms-title" className="font-mono text-xs font-semibold">Public Rooms</h2>
+                    <span className="text-xs text-muted-foreground">Live · 1v1</span>
+                  </div>
+                  <div className="p-5 sm:p-6 flex flex-col gap-3" aria-live="polite" aria-busy={roomsLoading}>
+                    <p className="text-xs text-muted-foreground">Find a challenger. Race to solve the problem before the 15-minute limit.</p>
+                    {connStatus !== "connected" ? (
+                      <p role="status" className="text-sm text-muted-foreground">{connStatus === "connecting" ? "Connecting to public rooms…" : "Offline. Rooms will update when you reconnect."}</p>
+                    ) : discoveryError ? (
+                      <p role="alert" className="text-sm text-destructive">{discoveryError}</p>
+                    ) : roomsLoading ? (
+                      <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" aria-hidden="true" />Loading public rooms…</p>
+                    ) : publicRooms.length === 0 ? (
+                      <p role="status" className="rounded-lg border border-dashed border-border p-5 text-sm text-muted-foreground text-center">No public rooms yet. Create one to invite a challenger.</p>
+                    ) : publicRooms.map((room) => (
+                      <div key={room.roomCode} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-[#0B0E14] p-3.5">
+                        <div className="min-w-0 flex-1 basis-40">
+                          <p className="font-mono text-sm font-semibold text-[#22D3EE]">{room.roomCode}</p>
+                          <p className="text-sm font-medium break-words">{room.hostUsername}</p>
+                          <p className="text-xs text-muted-foreground break-words mt-1">{room.problemTitle}</p>
+                          <p className="text-xs text-muted-foreground mt-1">{room.mode} · {room.playerCount}/2 players</p>
+                        </div>
+                        <Button aria-label={`Join room ${room.roomCode}`} disabled={pendingRoom !== null} onClick={() => {
+                          setRoomError(null);
+                          setPendingRoom(room.roomCode);
+                          socket.emit("join-public-room", { roomCode: room.roomCode });
+                        }} className="min-h-[44px] cursor-pointer bg-[#6366F1] text-white hover:bg-[#6366F1]/90">
+                          {pendingRoom === room.roomCode ? <><Loader2 className="size-4 animate-spin" aria-hidden="true" />Joining…</> : "Join"}
+                        </Button>
+                      </div>
+                    ))}
+                    {roomError && <p role="alert" className="text-xs text-destructive">{roomError}</p>}
+                  </div>
+                </section>
                 {/* Create a room card */}
                 <div className="flex flex-col rounded-xl border border-border bg-card shadow-xs overflow-hidden">
                   <div className="flex items-center gap-2 px-4 py-3 bg-muted/50 border-b border-border">
@@ -828,18 +935,30 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
                           Create a room
                         </h2>
                         <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
-                          Get a code and share it with a friend.
+                          Invite a friend or find a challenger in public rooms.
                         </p>
                       </div>
                     </div>
 
+                    <fieldset className="flex flex-col gap-2">
+                      <legend className="text-xs font-medium text-muted-foreground mb-2">Room visibility</legend>
+                      <div className="grid grid-cols-2 gap-2">
+                        {(["private", "public"] as const).map((option) => (
+                          <label key={option} className={`flex items-center gap-2 rounded-lg border p-3 text-sm cursor-pointer ${visibility === option ? "border-primary bg-primary/10" : "border-border"}`}>
+                            <input type="radio" name="visibility" value={option} checked={visibility === option} onChange={() => setVisibility(option)} disabled={pendingRoom !== null} className="accent-indigo-500" />
+                            {option === "public" ? "Public" : "Private"}
+                          </label>
+                        ))}
+                      </div>
+                      <p className="text-xs text-muted-foreground">{visibility === "public" ? "Visible to all signed-in players. The host starts the match." : "Only players with your room code can join."}</p>
+                    </fieldset>
                     <div className="pt-2">
                       <Button
                         onClick={handleCreate}
-                        disabled={connStatus !== "connected"}
+                        disabled={connStatus !== "connected" || pendingRoom !== null}
                         className="w-full min-h-[44px] text-sm font-semibold cursor-pointer bg-primary text-primary-foreground hover:bg-primary/90 shadow-xs"
                       >
-                        Create room
+                        {pendingRoom === "create" ? "Creating…" : "Create room"}
                       </Button>
                     </div>
                   </div>
@@ -931,10 +1050,10 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
 
                       <Button
                         type="submit"
-                        disabled={connStatus !== "connected"}
+                        disabled={connStatus !== "connected" || pendingRoom !== null}
                         className="w-full min-h-[44px] text-sm font-semibold cursor-pointer bg-primary text-primary-foreground hover:bg-primary/90 shadow-xs"
                       >
-                        Join room
+                        {pendingRoom === code && pendingRoom !== null ? "Joining…" : "Join room"}
                       </Button>
                     </form>
                   </div>

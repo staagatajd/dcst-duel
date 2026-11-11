@@ -1,0 +1,260 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- Node test harness uses tsx/cjs. */
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const http = require("node:http");
+Object.assign(process.env, {
+  SUPABASE_URL: "http://127.0.0.1:1", SUPABASE_SECRET_KEY: "test-placeholder",
+  SUPABASE_PUBLISHABLE_KEY: "test-placeholder", JUDGE0_URL: "http://127.0.0.1:1",
+  JUDGE0_AUTH_HEADER: "X-Test-Token", JUDGE0_AUTH_TOKEN: "test-placeholder",
+});
+require("tsx/cjs");
+const { Server } = require("socket.io");
+const { io: client } = require("../../node_modules/socket.io-client");
+const { supabaseAdmin } = require("../src/db.ts");
+const { connectedUsers } = require("../src/auth.ts");
+const { registerRoomHandlers } = require("../src/socket-handlers.ts");
+const { rooms, clearGraceTimers, recoverWaitingRooms, maintainWaitingRooms, removeRoomPlayer, handleLeaveRoom } = require("../src/rooms.ts");
+const { endMatch } = require("../src/finish.ts");
+const { cancelStaleMatches } = require("../src/cleanup.ts");
+
+const event = (socket, name, predicate = () => true) => new Promise((resolve, reject) => {
+  const cleanup = () => { clearTimeout(timer); socket.off(name, listener); socket.off("connect_error", onError); };
+  const timer = setTimeout(() => { cleanup(); reject(new Error(`Timed out: ${name}`)); }, 4000);
+  const onError = (error) => { cleanup(); reject(error); };
+  const listener = (data) => { if (!predicate(data)) return; cleanup(); resolve(data); };
+  socket.on("connect_error", onError);
+  socket.on(name, listener);
+});
+
+// A deterministic database adapter for real Socket.IO transport tests. Atomicity
+// itself is tested separately with competing PostgreSQL sessions, never this mock.
+function database() {
+  const records = [];
+  let sequence = 0;
+  const calls = [];
+  supabaseAdmin.from = (table) => {
+    const filters = []; let operation = "read", value, single = false;
+    const b = {
+      select() { return b; }, order() { return b; }, limit() { return b; },
+      single() { single = true; return b; },
+      eq(k,v) { filters.push((r) => r[k] === v); return b; },
+      is(k,v) { filters.push((r) => (r[k] ?? null) === v); return b; },
+      not(k,_op,v) { filters.push((r) => r[k] !== v); return b; },
+      gt(k,v) { filters.push((r) => r[k] > v); return b; },
+      update(v) { operation = "update"; value = v; return b; },
+      insert(v) { operation = "insert"; value = v; return b; },
+      then(resolve, reject) {
+        return Promise.resolve().then(() => {
+          if (table === "problems") return { data: single ? { title: "Shared problem", description: "Statement only" } : [{ id: "problem" }, { id: "different" }], error: null };
+          if (table === "problem_test_cases") return { data: [{ input: "1", expected_output: "1" }], count: 1, error: null };
+          if (table === "submissions") return { data: [], error: null };
+          let rows = records.filter((r) => filters.every((f) => f(r)));
+          if (operation === "update") rows.forEach((r) => Object.assign(r, value));
+          if (operation === "insert") { rows = [{ id: `match-${++sequence}`, ...value }]; records.push(...rows); }
+          rows = rows.map((r) => ({ ...r, profiles: { username: r.player1_id }, problems: { title: "Shared problem" }, host: { username: r.player1_id, rating: 1000 }, guest: r.player2_id ? { username: r.player2_id, rating: 1000 } : null }));
+          return { data: single ? rows[0] ?? null : rows, error: null };
+        }).then(resolve, reject);
+      },
+    }; return b;
+  };
+  supabaseAdmin.rpc = async (name, args = {}) => {
+    calls.push({ name, args });
+    const unavailable = (message) => ({ data: null, error: { message } });
+    if (name === "create_waiting_room") {
+      if (records.some((r) => r.status !== "finished" && [r.player1_id,r.player2_id].includes(args.p_host))) return unavailable("You are already in a room");
+      const row = { id: `match-${++sequence}`, room_code: args.p_code, visibility: args.p_visibility,
+        player1_id: args.p_host, player2_id: null, problem_id: "problem", status: "waiting",
+        host_available: true, expires_at: new Date(Date.now() + 60000).toISOString() };
+      records.push(row); return { data: { ...row }, error: null };
+    }
+    if (name === "reserve_room_slot") {
+      const r = records.find((r) => r.room_code === args.p_code && r.status === "waiting" && !r.player2_id && r.host_available && r.expires_at > new Date().toISOString() && (!args.p_public_only || r.visibility === "public"));
+      if (!r) return unavailable("Room is full or no longer available");
+      r.player2_id = args.p_player; return { data: { ...r }, error: null };
+    }
+    if (name === "release_waiting_room") {
+      const r = records.find((r) => r.id === args.p_match && r.status === "waiting");
+      if (r?.player1_id === args.p_player) Object.assign(r, { status: "finished", end_reason: "cancelled", host_available: false });
+      else if (r?.player2_id === args.p_player) r.player2_id = null;
+    }
+    if (name === "expire_waiting_rooms") records.filter((r) => r.status === "waiting" && r.expires_at <= new Date().toISOString()).forEach((r) => Object.assign(r, { status: "finished", end_reason: "cancelled" }));
+    if (name === "finish_match") {
+      const r = records.find((r) => r.id === args.p_match_id);
+      Object.assign(r, { status: "finished", end_reason: args.p_end_reason });
+      return { data: { ...r, winner_id: args.p_winner_id, is_draw: args.p_is_draw,
+        player1_rating_after: 1000, player2_rating_after: 1000, player1_rating_change: 0, player2_rating_change: 0 }, error: null };
+    }
+    return { data: null, error: null };
+  };
+  return { records, calls };
+}
+
+async function backend(recover = false) {
+  const httpServer = http.createServer();
+  const io = new Server(httpServer);
+  // Stand in for Supabase token verification with fixed test identities only.
+  io.use((socket, next) => {
+    if (!["host", "guest", "third"].includes(socket.handshake.auth.token)) return next(new Error("Unauthorized"));
+    socket.data = { userId: socket.handshake.auth.token, username: socket.handshake.auth.token, rating: 1000 };
+    next();
+  });
+  registerRoomHandlers(io);
+  if (recover) await recoverWaitingRooms(io);
+  await new Promise((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+  const clients = [];
+  async function connect(user, replay = "room-reset") {
+    const socket = client(`http://127.0.0.1:${httpServer.address().port}`, { auth: { token: user }, transports: ["websocket"], autoConnect: false, reconnection: false });
+    clients.push(socket);
+    const ready = event(socket, replay);
+    socket.connect(); await ready;
+    const initial = event(socket, "rooms:list"); socket.emit("rooms:get"); await initial;
+    return socket;
+  }
+  async function close() {
+    for (const c of clients) c.disconnect();
+    await new Promise((resolve) => io.close(resolve));
+    // Drain queued disconnect work before resetting the simulated process cache.
+    await new Promise(setImmediate); await new Promise(setImmediate);
+    for (const r of rooms.values()) { clearGraceTimers(r); if (r.matchTimer) clearTimeout(r.matchTimer); }
+    rooms.clear(); connectedUsers.clear();
+  }
+  return { io, connect, close };
+}
+
+test("real Socket.IO clients discover, join and play the same public match; private rooms stay private", async (t) => {
+  const db = database(); const b = await backend(); t.after(() => b.close());
+  const host = await b.connect("host"), guest = await b.connect("guest"), third = await b.connect("third");
+  const listed = event(guest, "rooms:list", (list) => list.length === 1);
+  const created = event(host, "room-created"); host.emit("create-room", { visibility: "public" });
+  const { roomCode } = await created;
+  const list = await listed;
+  assert.deepEqual(list, [{ roomCode, hostUsername: "host", problemTitle: "Shared problem", mode: "Race", playerCount: 1 }]);
+  const removed = event(third, "rooms:list", (list) => list.length === 0);
+  const joined = event(guest, "room-joined"); guest.emit("join-public-room", { roomCode }); await joined; await removed;
+  const full = event(third, "room-error"); third.emit("join-public-room", { roomCode }); assert.match(await full, /available/);
+  const hostMatch = event(host, "match-starting"), guestMatch = event(guest, "match-starting");
+  host.emit("start-match");
+  const [a,c] = await Promise.all([hostMatch,guestMatch]);
+  assert.deepEqual(a,c); assert.equal(a.problem.title, "Shared problem"); assert.deepEqual(a.problem.samples, [{ input: "1", expectedOutput: "1" }]);
+  assert.equal(db.records.length, 1); assert.equal(db.records[0].status, "in_progress");
+  const finished = event(guest, "match-finished"); host.emit("leave-room"); assert.equal((await finished).outcome, "cancelled");
+  assert.equal(db.records[0].status, "finished");
+  const privateCreated = event(third, "room-created"); third.emit("create-room"); const privateRoom = await privateCreated;
+  const snapshot = event(guest, "rooms:list"); guest.emit("rooms:get"); assert.deepEqual(await snapshot, []);
+  const forbidden = event(guest, "room-error"); guest.emit("join-public-room", privateRoom); assert.match(await forbidden, /available/);
+  const privateJoined = event(guest, "room-joined"); guest.emit("join-room", privateRoom); await privateJoined;
+  assert.equal(db.records[1].player2_id, "guest");
+});
+
+test("waiting rooms survive reconnect and restart, and abandoned leases are reconciled", async (t) => {
+  const db = database(); let b = await backend(); t.after(() => b.close());
+  let host = await b.connect("host"); const guest = await b.connect("guest");
+  const created = event(host, "room-created"); host.emit("create-room", { visibility: "public" }); const { roomCode } = await created;
+  const hidden = event(guest, "rooms:list", (list) => list.length === 0); host.disconnect(); await hidden;
+  assert.equal(db.records[0].status, "waiting"); assert.ok(rooms.get(roomCode).players[0].disconnected);
+  host = await b.connect("host", "room-state"); assert.equal(rooms.get(roomCode).players[0].disconnected, false);
+  const joined = event(guest, "room-joined"); guest.emit("join-public-room", { roomCode }); await joined;
+  await b.close(); b = await backend(true);
+  assert.equal(rooms.get(roomCode).players.length, 2); assert.equal(db.records[0].host_available, false);
+  host = await b.connect("host", "room-state"); const restoredGuest = await b.connect("guest", "room-state");
+  assert.ok(rooms.get(roomCode).players.every((p) => !p.disconnected));
+  const waiting = event(host, "room-state", (s) => s.players.length === 1);
+  restoredGuest.emit("leave-room"); await waiting; assert.equal(db.records[0].player2_id, null);
+  const closed = event(host, "room-closed");
+  // Simulate a lease lost during a long database outage; renewal cannot resurrect it.
+  db.records[0].expires_at = new Date(Date.now()-1000).toISOString();
+  await maintainWaitingRooms(b.io); await closed;
+  assert.equal(rooms.has(roomCode), false); assert.equal(db.records[0].status, "finished");
+});
+
+test("permanent waiting-host abandonment closes its persistent reservation", async (t) => {
+  const db = database(); const b = await backend(); t.after(() => b.close());
+  const host = await b.connect("host");
+  const created = event(host, "room-created"); host.emit("create-room", { visibility: "public" }); const { roomCode } = await created;
+  const room = rooms.get(roomCode);
+  await removeRoomPlayer(b.io, room, "host");
+  assert.equal(db.records[0].status, "finished"); assert.equal(rooms.has(roomCode), false);
+});
+
+test("completed public matches stay closed and both players use the existing rematch flow", async (t) => {
+  const db = database(); const b = await backend(); t.after(() => b.close());
+  const host = await b.connect("host"), guest = await b.connect("guest"), third = await b.connect("third");
+  const created = event(host, "room-created"); host.emit("create-room", { visibility: "public" }); const { roomCode } = await created;
+  const joined = event(guest, "room-joined"); guest.emit("join-public-room", { roomCode }); await joined;
+  const started = event(guest, "match-starting"); host.emit("start-match"); await started;
+  const result = event(guest, "match-finished");
+  await endMatch(b.io, rooms.get(roomCode), { type: "accepted", winnerUserId: "host" }); await result;
+  const snapshot = event(third, "rooms:list"); third.emit("rooms:get"); assert.deepEqual(await snapshot, []);
+  const a = event(host, "match-starting"), c = event(guest, "match-starting");
+  host.emit("request-rematch"); guest.emit("request-rematch");
+  assert.deepEqual(await a, await c);
+  assert.equal(db.records.length, 2); assert.equal(db.records[0].status, "finished");
+  assert.equal(db.records[1].status, "in_progress"); assert.equal(db.records[1].visibility, "public");
+  assert.equal(db.records[1].room_code, roomCode); assert.equal(db.records[1].problem_id, "different");
+});
+
+test("a guest leaving during match activation cannot race slot release against the committed match", async (t) => {
+  const db = database(); const b = await backend(); t.after(() => b.close());
+  const host = await b.connect("host"), guest = await b.connect("guest");
+  const created = event(host, "room-created"); host.emit("create-room", { visibility: "public" }); const { roomCode } = await created;
+  const joined = event(guest, "room-joined"); guest.emit("join-public-room", { roomCode }); await joined;
+  const originalFrom = supabaseAdmin.from;
+  let release, committed;
+  const gate = new Promise((resolve) => { committed = resolve; });
+  supabaseAdmin.from = (table) => {
+    const builder = originalFrom(table);
+    if (table !== "matches") return builder;
+    const update = builder.update, then = builder.then;
+    let activation = false;
+    builder.update = (fields) => { activation = fields.status === "in_progress"; return update(fields); };
+    builder.then = (resolve, reject) => then(async (result) => {
+      if (activation) { committed(); await new Promise((resume) => { release = resume; }); }
+      return resolve(result);
+    }, reject);
+    return builder;
+  };
+  const cancelled = event(host, "match-finished"); host.emit("start-match"); await gate;
+  const room = rooms.get(roomCode);
+  await handleLeaveRoom(b.io, b.io.sockets.sockets.get(room.players[1].socketId));
+  assert.ok(room.pendingLeaves.has("guest")); assert.equal(room.players.length, 2);
+  release(); assert.equal((await cancelled).outcome, "cancelled");
+  assert.equal(db.records[0].status, "finished");
+  assert.equal(db.records[0].end_reason, "cancelled");
+});
+
+test("failed recovery preserves stage and Supabase diagnostics without publishing a partial cache", async () => {
+  database();
+  const rows = [1,2].map((n) => ({ id: `saved-${n}`, room_code: `ROOMA${n}`, player1_id: `host-${n}`,
+    player2_id: null, problem_id: "problem", visibility: "public", host: { username: `host-${n}`, rating: 1000 } }));
+  supabaseAdmin.rpc = async () => ({ data: null, error: null });
+  let updates = 0;
+  supabaseAdmin.from = () => {
+    let update = false;
+    const b = {
+      select() { return b; }, eq() { return b; }, not() { return b; }, limit() { return b; },
+      update() { update = true; return b; },
+      then(resolve, reject) {
+        return Promise.resolve(update
+          ? (++updates === 2 ? { error: { message: "Connection interrupted", code: "08006" } } : { error: null })
+          : { data: rows, error: null }).then(resolve, reject);
+      },
+    }; return b;
+  };
+  await assert.rejects(recoverWaitingRooms({}), /Waiting-room recovery update failed.*Connection interrupted.*08006/);
+  assert.equal(rooms.size, 0);
+  await recoverWaitingRooms({});
+  assert.equal(rooms.size, 2);
+  for (const room of rooms.values()) clearGraceTimers(room);
+  rooms.clear();
+});
+
+test("initial cleanup failures propagate instead of falsely completing startup", async () => {
+  database();
+  supabaseAdmin.from = () => {
+    const b = {
+      select() { return b; }, eq() { return b; }, order() { return b; }, range() { return b; },
+      then(resolve, reject) { return Promise.resolve({ data: null, error: { message: "Database unavailable", code: "08006" } }).then(resolve, reject); },
+    }; return b;
+  };
+  await assert.rejects(cancelStaleMatches(), /Match cleanup failed.*Could not read orphaned matches.*Database unavailable.*08006/);
+});

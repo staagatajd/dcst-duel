@@ -33,18 +33,21 @@ try {
   fs.writeFileSync(prelude, `CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
 CREATE SCHEMA auth;
 CREATE TABLE auth.users (id uuid PRIMARY KEY, raw_user_meta_data jsonb);
-CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE SQL AS 'SELECT NULL::uuid';
+CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE SQL AS 'SELECT nullif(current_setting(''request.jwt.claim.sub'', true), '''')::uuid';
 `);
   const files = [prelude,
-    "supabase/migrations/20261021110617_init_schema.sql",
-    "supabase/migrations/20261110125416_winner_and_rating.sql",
-    "supabase/migrations/20261111000000_fix_rating_floor.sql",
-    "supabase/migrations/20261111010000_draws_keep_rating.sql",
-    "supabase/tests/finish_match.sql"];
+    ...fs.readdirSync(path.join(repo, "supabase/migrations")).filter((file) => file.endsWith(".sql")).sort()
+      .map((file) => "supabase/migrations/" + file),
+    "supabase/tests/finish_match.sql", "supabase/tests/public_rooms.sql"];
   for (const file of files) {
     run("psql", ["-h", "127.0.0.1", "-p", "15439", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-f", path.resolve(repo, file)]);
     console.log(path.basename(file) + ": passed");
   }
+  const concurrent = spawnSync(process.execPath, [path.join(repo, "supabase/tests/room-concurrency.cjs"),
+    path.join(bin, "psql" + (process.platform === "win32" ? ".exe" : "")), "15439"],
+    { encoding: "utf8", windowsHide: true, timeout: 15000 });
+  if (concurrent.status !== 0) throw new Error(concurrent.stderr || concurrent.error?.message);
+  console.log(concurrent.stdout.trim());
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

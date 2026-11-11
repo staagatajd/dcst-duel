@@ -32,7 +32,8 @@ function socketMock() {
     },
     connect() { this.connectCalls++; },
     disconnect() { this.connected = false; this.disconnected = true; },
-    emit() {},
+    sent: [],
+    emit(event, data) { this.sent.push({ event, data }); },
   };
 }
 
@@ -200,6 +201,18 @@ test("successful reconnect resets retries; unmount and unauthorized errors cance
   assert.equal(h.socket.connectCalls, before);
 });
 
+test("retryable backend recovery errors reconnect automatically until initialization succeeds", async () => {
+  const h = renderer(lobbyCode, "LobbyUI", { username: "me", wins: 0, losses: 0 });
+  h.render(); await flush();
+  const error = Object.assign(new Error("Matchmaking is recovering. Please try again shortly."), { data: { retryable: true } });
+  h.socket.receive("connect_error", error);
+  assert.equal(h.timers.size, 1); assert.equal([...h.timers.values()][0].delay, 3000);
+  h.advance(3000); assert.equal(h.socket.connectCalls, 2);
+  h.socket.receive("connect_error", error);
+  h.socket.receive("connect"); assert.equal(h.timers.size, 0);
+  h.unmount();
+});
+
 test("replayed match payloads rebuild the arena with the original deadline and restored opponent notices", async () => {
   const h = renderer(lobbyCode, "LobbyUI", { username: "me", wins: 0, losses: 0 });
   h.render(); await flush();
@@ -238,4 +251,40 @@ test("the match screen counts down the opponent grace period and removes the ban
   const tree = h.render({ ...props, opponentDisconnectDeadline: null });
   assert.equal(find(tree, (node) => node.props.role === "status"), undefined);
   h.unmount(); assert.equal(h.timers.size, 0);
+});
+
+test("the public browser loads live snapshots, joins without a code, and recovers from a lost slot", async () => {
+  const h = renderer(lobbyCode, "LobbyUI", { username: "me", wins: 0, losses: 0 });
+  h.render(); await flush(); h.socket.receive("connect");
+  assert.ok(h.socket.sent.some((e) => e.event === "rooms:get"));
+  assert.ok(find(h.render(), (n) => n.props.children?.includes?.("Loading public rooms…")));
+  h.socket.receive("rooms:list", [{ roomCode: "PUBLIC", hostUsername: "host", problemTitle: "Challenge", mode: "Race", playerCount: 1 }]);
+  let button = find(h.render(), (n) => n.props["aria-label"] === "Join room PUBLIC");
+  assert.ok(button); button.props.onClick();
+  assert.equal(h.socket.sent.at(-1).event, "join-public-room");
+  assert.equal(h.socket.sent.at(-1).data.roomCode, "PUBLIC");
+  button = find(h.render(), (n) => n.props["aria-label"] === "Join room PUBLIC");
+  assert.equal(button.props.disabled, true);
+  h.socket.receive("room-error", "Room is full or no longer available");
+  h.socket.receive("rooms:list", []);
+  assert.ok(find(h.render(), (n) => n.props.children === "No public rooms yet. Create one to invite a challenger."));
+  assert.ok(find(h.render(), (n) => n.props.role === "alert" && n.props.children === "Room is full or no longer available"));
+  h.socket.receive("disconnect");
+  assert.ok(find(h.render(), (n) => n.props.children === "Offline. Rooms will update when you reconnect."));
+  h.socket.receive("connect");
+  assert.equal(h.socket.sent.filter((e) => e.event === "rooms:get").length, 2);
+  h.unmount();
+});
+
+test("the visibility selector defaults to private and sends the chosen public setting", async () => {
+  const h = renderer(lobbyCode, "LobbyUI", { username: "me", wins: 0, losses: 0 });
+  h.render(); await flush(); h.socket.receive("connect");
+  let tree = h.render();
+  assert.equal(find(tree, (n) => n.type === "input" && n.props.value === "private").props.checked, true);
+  find(tree, (n) => n.type === "input" && n.props.value === "public").props.onChange();
+  tree = h.render();
+  find(tree, (n) => n.props.children === "Create room" && n.props.onClick).props.onClick();
+  assert.equal(h.socket.sent.at(-1).event, "create-room");
+  assert.equal(h.socket.sent.at(-1).data.visibility, "public");
+  h.unmount();
 });

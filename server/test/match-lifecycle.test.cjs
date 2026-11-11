@@ -378,15 +378,15 @@ function reconnectSocket(original, id = `${original.id}-restored`) {
   return socket;
 }
 
-test("disconnect preserves the match and reserves a 25-second grace period", async () => {
+test("disconnect preserves the match and reserves a 45-second grace period", async () => {
   await disconnectSocket(guest);
   assert.equal(room.players.length, 2);
   assert.equal(room.status, "playing");
   assert.equal(room.players[1].disconnected, true);
-  assert.equal(room.graceTimers.get("guest").delay, 25000);
+  assert.equal(room.graceTimers.get("guest").delay, 45000);
   assert.equal(rpcCalls.length, 0);
   assert.deepEqual(events.find((event) => event.event === "opponent-disconnected"), {
-    target: "host", event: "opponent-disconnected", data: { seconds: 25 },
+    target: "host", event: "opponent-disconnected", data: { seconds: 45 },
   });
 });
 
@@ -435,7 +435,7 @@ test("a reconnecting player receives the opponent's remaining grace countdown", 
 });
 
 for (const startAge of [10, 70]) {
-  test(`grace expiry at match age ${startAge + 25}s preserves the first-minute rule`, async () => {
+  test(`grace expiry at match age ${startAge + 45}s preserves the first-minute rule`, async () => {
     const originalNow = Date.now;
     const base = originalNow();
     room.endsAt = base + (MATCH_TIME_LIMIT_SECONDS - startAge) * 1000;
@@ -443,12 +443,12 @@ for (const startAge of [10, 70]) {
       Date.now = () => base;
       await disconnectSocket(guest);
       const timer = room.graceTimers.get("guest");
-      Date.now = () => base + 25000;
+      Date.now = () => base + 45000;
       await timer();
       assert.equal(rpcCalls.length, 1);
-      assert.equal(rpcCalls[0].p_end_reason, startAge < 35 ? "cancelled" : "forfeit");
-      assert.equal(rpcCalls[0].p_rated, startAge >= 35);
-      assert.equal(rpcCalls[0].p_winner_id, startAge < 35 ? null : "host");
+      assert.equal(rpcCalls[0].p_end_reason, startAge < 15 ? "cancelled" : "forfeit");
+      assert.equal(rpcCalls[0].p_rated, startAge >= 15);
+      assert.equal(rpcCalls[0].p_winner_id, startAge < 15 ? null : "host");
       assert.equal(room.status, "waiting");
       assert.equal(room.players.length, 1);
     } finally { Date.now = originalNow; }
@@ -539,12 +539,14 @@ test("returning after grace expiry cannot undo a forfeit during a database retry
   assert.ok(events.some((event) => event.target === restored.id && event.event === "match-finished" && event.data.outcome === "loss"));
 });
 
-test("disconnect outside a match still removes the player immediately", async () => {
+test("disconnect outside a match reserves membership until grace expires", async () => {
   room.status = "ready";
   delete room.matchId;
   await disconnectSocket(guest);
+  assert.equal(room.players.length, 2);
+  assert.ok(room.graceTimers.get("guest"));
+  await room.graceTimers.get("guest")();
   assert.equal(room.players.length, 1);
-  assert.equal(room.graceTimers, undefined);
   assert.equal(rpcCalls.length, 0);
 });
 
