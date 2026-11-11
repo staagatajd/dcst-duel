@@ -1,21 +1,23 @@
 import { Server, Socket } from "socket.io";
-import { getRoomByUserId, rooms } from "./rooms";
+import { getRoomByUserId, rooms, toRoomState } from "./rooms";
 import { supabaseAdmin } from "./db";
 import { endMatch } from "./finish";
 
-// How long a match lasts, in seconds (15 minutes). Change it any time.
-export const MATCH_TIME_LIMIT_SECONDS = 15 * 60;
+// Temporarily 90 seconds for timeout and forfeit testing. Restore to 15 * 60 afterward.
+export const MATCH_TIME_LIMIT_SECONDS = 90;
 
 // Pick one random problem id from the database.
 // Returns null if there is a database error or no problems exist.
-async function pickRandomProblemId(): Promise<string | null> {
+async function pickRandomProblemId(previousProblemId?: string): Promise<string | null> {
   const { data, error } = await supabaseAdmin.from("problems").select("id");
 
   if (error || !data || data.length === 0) {
     return null;
   }
 
-  const pick = data[Math.floor(Math.random() * data.length)];
+  const candidates = data.filter((problem) => problem.id !== previousProblemId);
+  if (candidates.length === 0) return null;
+  const pick = candidates[Math.floor(Math.random() * candidates.length)];
   return pick.id as string;
 }
 
@@ -95,6 +97,11 @@ export async function handleStartMatch(
     return;
   }
 
+  if (room.awaitingRematch && !room.players.every((p) => room.rematchReady?.has(p.userId))) {
+    socket.emit("room-error", "Both players must agree to a rematch");
+    return;
+  }
+
   // Lock the room first, so a second "start-match" fails Guard 4
   // while we wait for the database.
   const previousStatus = room.status;
@@ -103,11 +110,13 @@ export async function handleStartMatch(
   const undoLock = () => {
     if (rooms.get(room.roomCode) === room && room.status === "playing") {
       room.status = previousStatus;
+      room.rematchReady?.clear();
+      io.to(room.roomCode).emit("room-state", toRoomState(room));
     }
   };
 
   try {
-    const problemId = await pickRandomProblemId();
+    const problemId = await pickRandomProblemId(room.lastProblemId);
 
     // The room may have changed while we waited (a player left).
     // If so, stop quietly. The leave code already fixed the status.
@@ -121,7 +130,9 @@ export async function handleStartMatch(
 
     if (!problemId) {
       undoLock();
-      socket.emit("room-error", "No problems available");
+      io.to(room.roomCode).emit("room-error", room.lastProblemId
+        ? "No different problem available. Add another problem before starting a rematch."
+        : "No problems available");
       return;
     }
 
@@ -179,12 +190,17 @@ export async function handleStartMatch(
     room.problemId = problemId;
     room.matchId = match.id as string;
     room.endsAt = endsAt;
+    room.roundNumber = (room.roundNumber ?? 0) + 1;
+    delete room.awaitingRematch;
+    delete room.rematchReady;
     io.to(room.roomCode).emit("match-starting", {
       roomCode: room.roomCode,
+      roundNumber: room.roundNumber,
       problem,
       endsAt,
       serverNow: Date.now(),
     });
+    io.to(room.roomCode).emit("room-state", toRoomState(room));
 
     room.matchTimer = setTimeout(() => {
       endMatch(io, room, { type: "time_up" }).catch((err) => {
@@ -199,4 +215,25 @@ export async function handleStartMatch(
     undoLock();
     socket.emit("room-error", "Could not start the match");
   }
+}
+
+/** Both players consent on the result screen before a rematch can start. */
+export async function handleRematch(io: Server, socket: Socket): Promise<void> {
+  const room = getRoomByUserId(socket.data.userId);
+  if (!room || !room.awaitingRematch || room.status === "playing" || room.players.length !== 2) {
+    socket.emit("room-error", "Rematch is not available");
+    return;
+  }
+  (room.rematchReady ??= new Set()).add(socket.data.userId);
+  io.to(room.roomCode).emit("room-state", toRoomState(room));
+  if (!room.players.every((p) => room.rematchReady?.has(p.userId))) return;
+
+  const host = room.players.find((p) => p.userId === room.hostUserId);
+  const hostSocket = host && io.sockets.sockets.get(host.socketId);
+  if (!hostSocket?.connected) {
+    room.rematchReady.clear();
+    io.to(room.roomCode).emit("room-state", toRoomState(room));
+    return;
+  }
+  await handleStartMatch(io, hostSocket);
 }

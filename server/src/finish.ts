@@ -1,5 +1,5 @@
 import { Server } from "socket.io";
-import { Room, rooms, toRoomState } from "./rooms";
+import { Room, rooms, toRoomState, removeRoomPlayer } from "./rooms";
 import { supabaseAdmin } from "./db";
 import { MATCH_TIME_LIMIT_SECONDS } from "./match";
 import { clearMatchState } from "./submit";
@@ -28,15 +28,16 @@ interface PlayerBest {
 
 /**
  * Get a player's best submission by highest passed_tests.
- * Returns { passed: 0, total: 0 } if no submissions exist.
+ * Uses the problem's test count even if a player never submitted.
  */
 function getBestSubmission(
   submissions: { player_id: string; passed_tests: number; total_tests: number }[],
-  userId: string
+  userId: string,
+  totalTests: number
 ): PlayerBest {
   const userSubs = submissions.filter((s) => s.player_id === userId);
   if (userSubs.length === 0) {
-    return { passed: 0, total: 0 };
+    return { passed: 0, total: totalTests };
   }
 
   let best: PlayerBest = {
@@ -63,17 +64,27 @@ function cleanupMatch(io: Server, room: Room, matchId: string): void {
   const userIds = room.players.map((p) => p.userId);
   clearMatchState(matchId, userIds);
 
-  if (rooms.get(room.roomCode) === room) {
+  if (rooms.get(room.roomCode) === room && room.matchId === matchId) {
     room.status = room.players.length >= 2 ? "ready" : "waiting";
     delete room.matchId;
+    room.lastProblemId = room.problemId;
     delete room.problemId;
     delete room.endsAt;
     delete room.ending;
+    room.awaitingRematch = true;
+    room.rematchReady = new Set();
     if (room.matchTimer) {
       clearTimeout(room.matchTimer);
       delete room.matchTimer;
     }
-    io.to(room.roomCode).emit("room-state", toRoomState(room));
+    const pendingLeaves = room.pendingLeaves;
+    delete room.pendingLeaves;
+    for (const userId of pendingLeaves ?? []) {
+      removeRoomPlayer(io, room, userId);
+    }
+    if (rooms.get(room.roomCode) === room) {
+      io.to(room.roomCode).emit("room-state", toRoomState(room));
+    }
   }
 }
 
@@ -97,157 +108,190 @@ export async function endMatch(
   }
 
   const matchId = room.matchId;
+  const requestedAt = Date.now();
 
-  // Read match submissions to evaluate outcomes and player best stats
-  const { data: submissions, error: subError } = await supabaseAdmin
-    .from("submissions")
-    .select("player_id, passed_tests, total_tests")
-    .eq("match_id", matchId);
+  const attempt = async (): Promise<void> => {
+    if (rooms.get(room.roomCode) !== room || room.matchId !== matchId) return;
+    try {
+      // Read match submissions to evaluate outcomes and player best stats
+      const { data: submissions, error: subError } = await supabaseAdmin
+        .from("submissions")
+        .select("player_id, passed_tests, total_tests")
+        .eq("match_id", matchId);
 
-  if (subError) {
-    console.error(subError.message);
-    room.ending = false;
-    io.to(room.roomCode).emit("room-error", "Could not finish the match");
-    return;
-  }
-
-  // 2. Decide the result based on the finish reason
-  let p_winner_id: string | null = null;
-  let p_is_draw = false;
-  let p_end_reason: string = how.type;
-  let p_rated = true;
-
-  if (how.type === "accepted") {
-    // The submitter solved the problem first: decisive win, rated
-    p_winner_id = how.winnerUserId;
-    p_is_draw = false;
-    p_end_reason = "accepted";
-    p_rated = true;
-  } else if (how.type === "time_up") {
-    // Match timer expired: compare each player's highest passed tests
-    const p1 =
-      room.players.find((p) => p.userId === room.hostUserId) ?? room.players[0];
-    const p2 =
-      room.players.find((p) => p.userId !== p1.userId) ?? room.players[1];
-
-    const p1Best = getBestSubmission(submissions ?? [], p1.userId);
-    const p2Best = getBestSubmission(submissions ?? [], p2.userId);
-
-    p_end_reason = "time_up";
-    if (p1Best.passed > p2Best.passed) {
-      p_winner_id = p1.userId;
-      p_is_draw = false;
-      p_rated = true;
-    } else if (p2Best.passed > p1Best.passed) {
-      p_winner_id = p2.userId;
-      p_is_draw = false;
-      p_rated = true;
-    } else {
-      p_winner_id = null;
-      p_is_draw = true;
-      if (p1Best.passed === 0 && p2Best.passed === 0) {
-        // Both players failed all tests or made no submissions: draw, unrated
-        p_rated = false;
-      } else {
-        // Equal passed tests (> 0): draw, rated
-        p_rated = true;
+      if (subError) {
+        throw new Error(subError.message);
       }
+
+      const { count: totalTests, error: testsError } = await supabaseAdmin
+        .from("problem_test_cases")
+        .select("id", { count: "exact", head: true })
+        .eq("problem_id", room.problemId);
+      if (testsError) throw new Error(testsError.message);
+      if (totalTests === null) throw new Error("Could not count problem tests");
+
+      // 2. Decide the result based on the finish reason
+      let p_winner_id: string | null = null;
+      let p_is_draw = false;
+      let p_end_reason: string = how.type;
+      let p_rated = true;
+
+      if (how.type === "accepted") {
+        // The submitter solved the problem first: decisive win, rated
+        p_winner_id = how.winnerUserId;
+        p_is_draw = false;
+        p_end_reason = "accepted";
+        p_rated = true;
+      } else if (how.type === "time_up") {
+        // Match timer expired: compare each player's highest passed tests
+        const p1 =
+          room.players.find((p) => p.userId === room.hostUserId) ?? room.players[0];
+        const p2 =
+          room.players.find((p) => p.userId !== p1.userId) ?? room.players[1];
+
+        const p1Best = getBestSubmission(submissions ?? [], p1.userId, totalTests);
+        const p2Best = getBestSubmission(submissions ?? [], p2.userId, totalTests);
+
+        p_end_reason = "time_up";
+        if (p1Best.passed > p2Best.passed) {
+          p_winner_id = p1.userId;
+          p_is_draw = false;
+          p_rated = true;
+        } else if (p2Best.passed > p1Best.passed) {
+          p_winner_id = p2.userId;
+          p_is_draw = false;
+          p_rated = true;
+        } else {
+          p_winner_id = null;
+          p_is_draw = true;
+          if (p1Best.passed === 0 && p2Best.passed === 0) {
+            // Both players failed all tests or made no submissions: draw, unrated
+            p_rated = false;
+          } else {
+            // Equal passed tests (> 0): draw, rated
+            p_rated = true;
+          }
+        }
+      } else if (how.type === "forfeit") {
+        // Player left: if under 60 seconds have elapsed since start, cancel match
+        const endsAt = room.endsAt ?? Date.now();
+        const startedAt = endsAt - MATCH_TIME_LIMIT_SECONDS * 1000;
+        const elapsedMs = requestedAt - startedAt;
+
+        if (elapsedMs < 60 * 1000) {
+          p_winner_id = null;
+          p_is_draw = true;
+          p_end_reason = "cancelled";
+          p_rated = false;
+        } else {
+          const otherPlayer = room.players.find((p) => p.userId !== how.leaverUserId);
+          p_winner_id = otherPlayer ? otherPlayer.userId : null;
+          p_is_draw = false;
+          p_end_reason = "forfeit";
+          p_rated = true;
+        }
+      }
+
+      // 3. Call finish_match database function
+      const { data, error } = await supabaseAdmin.rpc("finish_match", {
+        p_match_id: matchId,
+        p_winner_id,
+        p_is_draw,
+        p_end_reason,
+        p_rated,
+      });
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      // Recover a committed result if its RPC response was lost during an outage.
+      let result = data as FinishMatchRpcResult | null;
+      if (!result) {
+        const { data: saved, error: savedError } = await supabaseAdmin
+          .from("matches")
+          .select("status, winner_id, is_draw, end_reason, player1_id, player2_id, player1_rating_change, player2_rating_change, player1_rating_after, player2_rating_after")
+          .eq("id", matchId)
+          .single();
+        if (savedError) throw new Error(savedError.message);
+        if (!saved || saved.status !== "finished") {
+          throw new Error("Match result is not available");
+        }
+        result = saved as FinishMatchRpcResult;
+      }
+
+      // Refresh trusted in-memory ratings before broadcasting the next room state.
+      for (const player of room.players) {
+        player.rating = player.userId === result.player1_id
+          ? result.player1_rating_after : result.player2_rating_after;
+        const socket = io.sockets.sockets.get(player.socketId);
+        if (socket) socket.data.rating = player.rating;
+      }
+
+      // 4. Send personalized "match-finished" payload to remaining players
+      for (const player of room.players) {
+        if (room.pendingLeaves?.has(player.userId)) {
+          continue;
+        }
+
+        const socket = io.sockets.sockets.get(player.socketId);
+        if (!socket || !socket.connected) {
+          continue;
+        }
+
+        const isP1 = player.userId === result.player1_id;
+        const ratingAfter = isP1
+          ? result.player1_rating_after
+          : result.player2_rating_after;
+        const ratingChange = isP1
+          ? result.player1_rating_change
+          : result.player2_rating_change;
+        const ratingBefore = ratingAfter - ratingChange;
+
+        const opponent = room.players.find((p) => p.userId !== player.userId);
+        const opponentUsername = opponent ? opponent.username : "Opponent";
+
+        const yourBest = getBestSubmission(submissions ?? [], player.userId, totalTests);
+        const opponentBest = opponent
+          ? getBestSubmission(submissions ?? [], opponent.userId, totalTests)
+          : { passed: 0, total: totalTests };
+
+        let outcome: "win" | "loss" | "draw" | "cancelled";
+        if (result.end_reason === "cancelled") {
+          outcome = "cancelled";
+        } else if (result.is_draw) {
+          outcome = "draw";
+        } else if (result.winner_id === player.userId) {
+          outcome = "win";
+        } else {
+          outcome = "loss";
+        }
+
+        socket.emit("match-finished", {
+          outcome,
+          reason: result.end_reason,
+          ratingBefore,
+          ratingAfter,
+          ratingChange,
+          opponentUsername,
+          opponentRating: isP1 ? result.player2_rating_after : result.player1_rating_after,
+          yourBest,
+          opponentBest,
+        });
+      }
+
+      // 5. Cleanup match state
+      cleanupMatch(io, room, matchId);
+    } catch (error: unknown) {
+      console.error(error instanceof Error ? error.message : String(error));
+      if (rooms.get(room.roomCode) !== room || room.matchId !== matchId) return;
+      io.to(room.roomCode).emit("room-error", "Could not finish the match. Retrying...");
+      // Preserve the original result and timestamp; block rematches until saved.
+      room.matchTimer = setTimeout(() => {
+        void attempt();
+      }, 3000);
     }
-  } else if (how.type === "forfeit") {
-    // Player left: if under 60 seconds have elapsed since start, cancel match
-    const endsAt = room.endsAt ?? Date.now();
-    const startedAt = endsAt - MATCH_TIME_LIMIT_SECONDS * 1000;
-    const elapsedMs = Date.now() - startedAt;
+  };
 
-    if (elapsedMs < 60 * 1000) {
-      p_winner_id = null;
-      p_is_draw = true;
-      p_end_reason = "cancelled";
-      p_rated = false;
-    } else {
-      const otherPlayer = room.players.find((p) => p.userId !== how.leaverUserId);
-      p_winner_id = otherPlayer ? otherPlayer.userId : null;
-      p_is_draw = false;
-      p_end_reason = "forfeit";
-      p_rated = true;
-    }
-  }
-
-  // 3. Call finish_match database function
-  const { data, error } = await supabaseAdmin.rpc("finish_match", {
-    p_match_id: matchId,
-    p_winner_id,
-    p_is_draw,
-    p_end_reason,
-    p_rated,
-  });
-
-  if (error) {
-    console.error(error.message);
-    room.ending = false;
-    io.to(room.roomCode).emit("room-error", "Could not finish the match");
-    return;
-  }
-
-  // If already finished, skip emitting results and proceed directly to cleanup
-  if (!data) {
-    cleanupMatch(io, room, matchId);
-    return;
-  }
-
-  const result = data as FinishMatchRpcResult;
-
-  // 4. Send personalized "match-finished" payload to remaining players
-  for (const player of room.players) {
-    if (how.type === "forfeit" && player.userId === how.leaverUserId) {
-      continue;
-    }
-
-    const socket = io.sockets.sockets.get(player.socketId);
-    if (!socket || !socket.connected) {
-      continue;
-    }
-
-    const isP1 = player.userId === result.player1_id;
-    const ratingAfter = isP1
-      ? result.player1_rating_after
-      : result.player2_rating_after;
-    const ratingChange = isP1
-      ? result.player1_rating_change
-      : result.player2_rating_change;
-    const ratingBefore = ratingAfter - ratingChange;
-
-    const opponent = room.players.find((p) => p.userId !== player.userId);
-    const opponentUsername = opponent ? opponent.username : "Opponent";
-
-    const yourBest = getBestSubmission(submissions ?? [], player.userId);
-    const opponentBest = opponent
-      ? getBestSubmission(submissions ?? [], opponent.userId)
-      : { passed: 0, total: 0 };
-
-    let outcome: "win" | "loss" | "draw" | "cancelled";
-    if (result.end_reason === "cancelled") {
-      outcome = "cancelled";
-    } else if (result.is_draw) {
-      outcome = "draw";
-    } else if (result.winner_id === player.userId) {
-      outcome = "win";
-    } else {
-      outcome = "loss";
-    }
-
-    socket.emit("match-finished", {
-      outcome,
-      reason: result.end_reason,
-      ratingBefore,
-      ratingAfter,
-      ratingChange,
-      opponentUsername,
-      yourBest,
-      opponentBest,
-    });
-  }
-
-  // 5. Cleanup match state
-  cleanupMatch(io, room, matchId);
+  await attempt();
 }

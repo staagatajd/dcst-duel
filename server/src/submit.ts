@@ -108,6 +108,7 @@ export async function handleSubmitCode(
   // 3. Room status check
   if (
     room.status !== "playing" ||
+    room.ending ||
     !room.matchId ||
     !room.problemId ||
     room.endsAt === undefined
@@ -215,6 +216,7 @@ export async function handleSubmitCode(
     if (
       rooms.get(room.roomCode) !== room ||
       room.matchId !== matchId ||
+      room.ending ||
       room.status !== "playing"
     ) {
       submissionCounts.set(matchUserKey, submissionCount);
@@ -225,8 +227,8 @@ export async function handleSubmitCode(
     const { error: insertError } = await supabaseAdmin
       .from("submissions")
       .insert({
-        match_id: room.matchId,
-        player_id: socket.data.userId,
+        match_id: matchId,
+        player_id: userId,
         language,
         source_code: code,
         passed_tests: judgeResult.passedTests,
@@ -236,6 +238,18 @@ export async function handleSubmitCode(
 
     if (insertError) {
       console.error("Failed to save submission:", insertError.message);
+      socket.emit("room-error", "Could not save your submission. Try again.");
+      return;
+    }
+
+    // Saving also awaits the database. Never apply an old result to a rematch.
+    if (
+      rooms.get(room.roomCode) !== room ||
+      room.matchId !== matchId ||
+      room.status !== "playing" ||
+      room.ending
+    ) {
+      return;
     }
 
     // 11. Send result to sender only

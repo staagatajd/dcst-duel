@@ -53,7 +53,7 @@ export async function authMiddleware(
     // Read username from profiles table (where id = user.id)
     const { data: profile, error: profileError } = await userClient
       .from("profiles")
-      .select("username")
+      .select("username, rating")
       .eq("id", user.id)
       .single();
 
@@ -64,6 +64,7 @@ export async function authMiddleware(
     // Save verified userId and username in socket.data (never trust client-sent values)
     socket.data.userId = user.id;
     socket.data.username = profile.username;
+    socket.data.rating = profile.rating;
 
     return next();
   } catch (_err) {

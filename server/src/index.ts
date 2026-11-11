@@ -9,8 +9,9 @@ import {
   handleLeaveRoom,
   getRoomByUserId,
 } from "./rooms";
-import { handleStartMatch } from "./match";
+import { handleStartMatch, handleRematch } from "./match";
 import { handleSubmitCode } from "./submit";
+import { cancelStaleMatches } from "./cleanup";
 
 const app = express();
 
@@ -60,6 +61,7 @@ io.on("connection", (socket) => {
       eventName === "join-room" ||
       eventName === "leave-room" ||
       eventName === "start-match" ||
+      eventName === "request-rematch" ||
       eventName === "submit-code" ||
       eventName === "disconnect" ||
       eventName === "disconnecting"
@@ -103,6 +105,13 @@ io.on("connection", (socket) => {
     );
   });
 
+  // Both players can request a rematch after a completed match.
+  socket.on("request-rematch", () => {
+    handleRematch(io, socket).catch((err) =>
+      console.error(err instanceof Error ? err.message : String(err))
+    );
+  });
+
   // Client submits code for evaluation
   socket.on("submit-code", (payload) => {
     handleSubmitCode(io, socket, payload).catch((err) =>
@@ -133,6 +142,25 @@ io.on("connection", (socket) => {
 });
 
 const PORT = Number(process.env.PORT) || 4000;
-httpServer.listen(PORT, () => {
-  console.log(`DCST Duel server is running on port ${PORT}`);
-});
+
+async function startServer(): Promise<void> {
+  try {
+    await cancelStaleMatches(20);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "Match cleanup failed");
+  }
+
+  httpServer.listen(PORT, () => {
+    console.log(`DCST Duel server is running on port ${PORT}`);
+  });
+
+  setInterval(async () => {
+    try {
+      await cancelStaleMatches(20);
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : "Match cleanup failed");
+    }
+  }, 10 * 60 * 1000);
+}
+
+void startServer();

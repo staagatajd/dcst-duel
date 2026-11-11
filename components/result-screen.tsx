@@ -16,6 +16,7 @@ export interface MatchResultData {
   ratingAfter: number;
   ratingChange: number;
   opponentUsername: string;
+  opponentRating: number;
   yourBest: { passed: number; total: number };
   opponentBest: { passed: number; total: number };
 }
@@ -24,7 +25,10 @@ interface ResultScreenProps {
   result: MatchResultData;
   myUsername: string;
   statusPill?: React.ReactNode;
-  onBackToRoom: () => void;
+  onRematch: () => void;
+  canRematch: boolean;
+  rematchReady: boolean;
+  opponentReady: boolean;
   onBackToLobby: () => void;
 }
 
@@ -55,7 +59,10 @@ export function ResultScreen({
   result,
   myUsername,
   statusPill,
-  onBackToRoom,
+  onRematch,
+  canRematch,
+  rematchReady,
+  opponentReady,
   onBackToLobby,
 }: ResultScreenProps) {
   const reasonText = getReasonText(result.outcome, result.reason);
@@ -110,6 +117,7 @@ export function ResultScreen({
         myUsername={myUsername}
         myRating={result.ratingAfter}
         opponentUsername={result.opponentUsername}
+        opponentRating={result.opponentRating}
       />
 
       {/* ── Main content area ───────────────────────────────────── */}
@@ -166,7 +174,7 @@ export function ResultScreen({
                 <span className="text-2xl sm:text-3xl font-bold text-foreground">
                   {result.ratingAfter}
                 </span>
-                <span
+                {result.outcome !== "draw" && <span
                   className={`text-xs sm:text-sm font-bold px-2 py-0.5 rounded border ${
                     result.ratingChange > 0
                       ? "bg-success/10 text-success border-success/30"
@@ -180,8 +188,11 @@ export function ResultScreen({
                     : result.ratingChange < 0
                     ? `${result.ratingChange}`
                     : "±0"}
-                </span>
+                </span>}
               </div>
+              {result.outcome === "draw" && (
+                <span className="text-xs text-muted-foreground">No rating change</span>
+              )}
             </div>
 
             {/* Both players' best scores */}
@@ -197,7 +208,7 @@ export function ResultScreen({
                   <span className="font-mono text-xl sm:text-2xl font-bold text-foreground">
                     {result.yourBest.passed}/{result.yourBest.total}
                   </span>
-                  <span className="font-mono text-[11px] text-muted-foreground">
+                  <span className="font-mono text-xs text-muted-foreground">
                     tests passed
                   </span>
                 </div>
@@ -208,20 +219,30 @@ export function ResultScreen({
                   <span className="font-mono text-xl sm:text-2xl font-bold text-foreground">
                     {result.opponentBest.passed}/{result.opponentBest.total}
                   </span>
-                  <span className="font-mono text-[11px] text-muted-foreground">
+                  <span className="font-mono text-xs text-muted-foreground">
                     tests passed
                   </span>
                 </div>
               </div>
             </div>
 
+            <p role="status" className="text-xs text-muted-foreground text-center">
+              {!canRematch
+                ? "Rematch unavailable. Return to the lobby to find another match."
+                : rematchReady
+                ? "You agreed to a rematch. Waiting for your opponent…"
+                : opponentReady
+                ? "Your opponent requested a rematch. Accept to start together."
+                : "A rematch starts when both players agree."}
+            </p>
             {/* Action buttons (44px min height for mobile tap targets) */}
             <div className="flex flex-col sm:flex-row gap-3 w-full pt-1">
               <Button
-                onClick={onBackToRoom}
+                onClick={onRematch}
+                disabled={!canRematch || rematchReady}
                 className="flex-1 min-h-[44px] text-sm font-semibold cursor-pointer bg-primary text-primary-foreground hover:bg-primary/90 shadow-xs"
               >
-                Back to room
+                {rematchReady ? "Waiting for opponent…" : opponentReady ? "Accept rematch" : "Rematch"}
               </Button>
               <Button
                 variant="outline"

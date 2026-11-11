@@ -6,6 +6,7 @@ export interface RoomPlayer {
   userId: string;
   username: string;
   socketId: string;
+  rating?: number;
 }
 
 export type RoomStatus = "waiting" | "ready" | "playing";
@@ -17,16 +18,22 @@ export interface Room {
   status: RoomStatus;
   matchId?: string;
   problemId?: string;
+  lastProblemId?: string;
+  roundNumber?: number;
   endsAt?: number;
   ending?: boolean;
   matchTimer?: ReturnType<typeof setTimeout>;
+  pendingLeaves?: Set<string>;
+  awaitingRematch?: boolean;
+  rematchReady?: Set<string>;
 }
 
 export interface PublicRoomState {
   roomCode: string;
   status: RoomStatus;
   hostUsername: string;
-  players: { username: string }[];
+  rematchRequired: boolean;
+  players: { username: string; rating?: number; rematchReady: boolean }[];
 }
 
 // In-memory room store: roomCode -> Room
@@ -45,7 +52,12 @@ export function toRoomState(room: Room): PublicRoomState {
     status: room.status,
     hostUsername:
       room.players.find((p) => p.userId === room.hostUserId)?.username ?? "",
-    players: room.players.map((p) => ({ username: p.username })),
+    rematchRequired: Boolean(room.awaitingRematch),
+    players: room.players.map((p) => ({
+      username: p.username,
+      rating: p.rating,
+      rematchReady: room.rematchReady?.has(p.userId) ?? false,
+    })),
   };
 }
 
@@ -99,6 +111,7 @@ export function handleCreateRoom(io: Server, socket: Socket): void {
         userId,
         username,
         socketId: socket.id,
+        rating: socket.data.rating,
       },
     ],
     status: "waiting",
@@ -151,11 +164,17 @@ export function handleJoinRoom(
     return;
   }
 
+  if (room.status === "playing") {
+    socket.emit("room-error", "The match is still finishing");
+    return;
+  }
+
   // Add guest player to room
   room.players.push({
     userId,
     username,
     socketId: socket.id,
+    rating: socket.data.rating,
   });
   room.status = "ready";
 
@@ -182,10 +201,25 @@ export async function handleLeaveRoom(
     return;
   }
 
-  if (room.status === "playing") {
+  if (room.status === "playing" && room.matchId) {
+    (room.pendingLeaves ??= new Set()).add(userId);
     await endMatch(io, room, { type: "forfeit", leaverUserId: userId });
+    // Completion owns cleanup, including leaves queued during a database retry.
+    return;
   }
 
+  removeRoomPlayer(io, room, userId);
+}
+
+/** Remove a player only after any active match has been saved. */
+export function removeRoomPlayer(io: Server, room: Room, userId: string): void {
+  if (rooms.get(room.roomCode) !== room) return;
+  const player = room.players.find((p) => p.userId === userId);
+  if (!player) return;
+  const socket = io.sockets.sockets.get(player.socketId);
+  // Consent never carries over to a different opponent.
+  delete room.awaitingRematch;
+  delete room.rematchReady;
   const isHost = room.hostUserId === userId;
 
   if (isHost) {
@@ -194,19 +228,19 @@ export async function handleLeaveRoom(
     if (guest) {
       io.to(guest.socketId).emit("room-closed", {
         reason: "Host left",
-        hostUsername: socket.data.username,
+        hostUsername: player.username,
       });
       const guestSocket = io.sockets.sockets.get(guest.socketId);
       guestSocket?.leave(room.roomCode);
     }
 
-    socket.leave(room.roomCode);
+    socket?.leave(room.roomCode);
     rooms.delete(room.roomCode);
   } else {
     // Guest leaves: reset room status to waiting and broadcast updated state
     room.players = room.players.filter((p) => p.userId !== userId);
     room.status = "waiting";
-    socket.leave(room.roomCode);
+    socket?.leave(room.roomCode);
     io.to(room.roomCode).emit("room-state", toRoomState(room));
   }
 }

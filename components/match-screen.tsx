@@ -16,10 +16,12 @@ import { Button } from "@/components/ui/button";
 import { pressStart2P } from "@/lib/fonts";
 import { socket } from "@/lib/socket";
 import { CodeEditor, type LanguageId } from "@/components/code-editor";
+import { remainingMatchMs } from "@/lib/match-clock";
 
 // Shape of what the server sends in "match-starting".
 export interface MatchData {
   roomCode: string;
+  roundNumber: number;
   problem: {
     title: string;
     description: string;
@@ -27,6 +29,7 @@ export interface MatchData {
   };
   endsAt: number;    // server clock ms when the match ends
   serverNow: number; // server clock ms when the event was sent
+  clientDeadline: number; // monotonic client deadline captured on receipt
 }
 
 // Format remaining seconds as mm:ss.
@@ -228,6 +231,7 @@ interface MatchScreenProps {
   myLosses: number;
   myRating?: number;
   opponentUsername: string;
+  opponentRating?: number;
   // Connection status pill — rendered inside our arena header.
   statusPill: React.ReactNode;
 }
@@ -240,22 +244,22 @@ export function MatchScreen({
   myLosses,
   myRating,
   opponentUsername,
+  opponentRating,
   statusPill,
 }: MatchScreenProps) {
-  const { problem, endsAt, serverNow } = matchData;
+  const { problem, clientDeadline } = matchData;
 
-  // ── Clock (unchanged state logic) ─────────────────────────────────────
-  const [clockOffset] = useState(() => serverNow - Date.now());
+  // Use the deadline captured by the socket listener, even after delayed mounting.
   const [remainingMs, setRemainingMs] = useState(
-    () => endsAt - (Date.now() + clockOffset)
+    () => remainingMatchMs(clientDeadline)
   );
 
   useEffect(() => {
     const id = setInterval(() => {
-      setRemainingMs(endsAt - (Date.now() + clockOffset));
+      setRemainingMs(remainingMatchMs(clientDeadline));
     }, 250);
     return () => clearInterval(id);
-  }, [endsAt, clockOffset]);
+  }, [clientDeadline]);
 
   const remainingSec = remainingMs / 1000;
   const timesUp = remainingSec <= 0;
@@ -272,7 +276,7 @@ export function MatchScreen({
 
   // Code editor & submission state
   const [selectedLanguage, setSelectedLanguage] = useState<LanguageId>("cpp");
-  const [codes, setCodes] = useState<Record<LanguageId, string>>(INITIAL_TEMPLATES);
+  const [codes, setCodes] = useState<Record<LanguageId, string>>(() => ({ ...INITIAL_TEMPLATES }));
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [serverTimeoutError, setServerTimeoutError] = useState<string | null>(null);
   const [latestResult, setLatestResult] = useState<SubmissionHistoryItem | null>(null);
@@ -606,6 +610,11 @@ export function MatchScreen({
                 <span className="font-bold text-xs sm:text-sm text-foreground truncate leading-tight mt-0.5">
                   {opponentUsername || "Opponent"}
                 </span>
+                {opponentRating !== undefined && (
+                  <span aria-label={`Opponent rating ${opponentRating}`} className="font-mono text-xs font-semibold text-warning mt-1">
+                    {opponentRating}
+                  </span>
+                )}
               </div>
 
               <div

@@ -109,12 +109,14 @@ export function ArenaPlayersBar({
   myLosses,
   myRating,
   opponentUsername,
+  opponentRating,
 }: {
   myUsername: string;
   myWins?: number;
   myLosses?: number;
   myRating?: number;
   opponentUsername?: string | null;
+  opponentRating?: number;
 }) {
   const hasOpponent = Boolean(opponentUsername && opponentUsername.trim().length > 0);
 
@@ -272,6 +274,11 @@ export function ArenaPlayersBar({
                 <span className="font-bold text-xs sm:text-sm text-foreground truncate leading-tight mt-0.5">
                   {opponentUsername}
                 </span>
+                {opponentRating !== undefined && (
+                  <span aria-label={`Opponent rating ${opponentRating}`} className="font-mono text-xs font-semibold text-warning mt-1">
+                    {opponentRating}
+                  </span>
+                )}
               </div>
 
               <div

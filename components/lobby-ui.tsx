@@ -25,6 +25,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
 import { MatchScreen, type MatchData } from "@/components/match-screen";
 import { ResultScreen, type MatchResultData } from "@/components/result-screen";
+import { captureMatchDeadline } from "@/lib/match-clock";
 import {
   ArenaHeader,
   ArenaPlayersBar,
@@ -36,6 +37,8 @@ type ConnStatus = "connecting" | "connected" | "offline";
 
 interface Player {
   username: string;
+  rating?: number;
+  rematchReady?: boolean;
 }
 
 interface RoomState {
@@ -43,6 +46,7 @@ interface RoomState {
   status: "waiting" | "ready" | "playing";
   hostUsername: string;
   players: Player[];
+  rematchRequired?: boolean;
 }
 
 // ── Connection status pill ─────────────────────────────────────────────────
@@ -169,6 +173,7 @@ function WaitingRoom({
         myLosses={losses}
         myRating={rating}
         opponentUsername={opponentUsername}
+        opponentRating={opponent?.rating}
       />
 
       {/* ── Main content area ───────────────────────────────────────── */}
@@ -432,6 +437,9 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
     function onRoomState(state: RoomState) {
       const prev = roomStateRef.current;
 
+      // A new opponent creates a fresh room flow rather than a rematch.
+      if (state.status === "ready" && !state.rematchRequired) setMatchResult(null);
+
       if (state.status !== "playing") {
         setMatchData(null);
         setStarting(false);
@@ -498,8 +506,9 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
       });
     }
 
-    function onMatchStarting(data: MatchData) {
-      setMatchData(data);
+    function onMatchStarting(data: Omit<MatchData, "clientDeadline">) {
+      setMatchData({ ...data, clientDeadline: captureMatchDeadline(data.endsAt, data.serverNow) });
+      setMatchResult(null);
       setStarting(false);
     }
 
@@ -596,8 +605,9 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
   const inRoom = roomState !== null;
 
   // Derive opponent username for active match screen.
-  const opponentUsername =
-    roomState?.players.find((p) => p.username !== username)?.username ?? "Opponent";
+  const opponent = roomState?.players.find((p) => p.username !== username);
+  const opponentUsername = opponent?.username ?? "Opponent";
+  const myRoomPlayer = roomState?.players.find((p) => p.username === username);
 
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
@@ -610,7 +620,10 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
           result={matchResult}
           myUsername={username}
           statusPill={<StatusPill status={connStatus} />}
-          onBackToRoom={() => setMatchResult(null)}
+          canRematch={connStatus === "connected" && Boolean(roomState?.rematchRequired) && roomState?.players.length === 2}
+          rematchReady={Boolean(myRoomPlayer?.rematchReady)}
+          opponentReady={Boolean(opponent?.rematchReady)}
+          onRematch={() => socket.emit("request-rematch")}
           onBackToLobby={() => {
             if (roomState !== null) {
               socket.emit("leave-room");
@@ -622,13 +635,15 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
         />
       ) : matchData ? (
         <MatchScreen
+          key={`${matchData.roomCode}:${matchData.roundNumber}`}
           matchData={matchData}
           onLeave={handleLeave}
           myUsername={username}
           myWins={wins}
           myLosses={losses}
-          myRating={rating}
+          myRating={myRoomPlayer?.rating ?? rating}
           opponentUsername={opponentUsername}
+          opponentRating={opponent?.rating}
           statusPill={<StatusPill status={connStatus} />}
         />
       ) : inRoom ? (
@@ -638,7 +653,7 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
           username={username}
           wins={wins}
           losses={losses}
-          rating={rating}
+          rating={myRoomPlayer?.rating ?? rating}
           matchStarting={false}
           starting={starting}
           connStatus={connStatus}

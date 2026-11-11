@@ -112,7 +112,7 @@ export default async function LeaderboardPage() {
                   <span className="font-bold text-sm sm:text-base text-foreground truncate">
                     {myUsername}
                   </span>
-                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
+                  <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
                     You
                   </span>
                 </div>
@@ -126,7 +126,7 @@ export default async function LeaderboardPage() {
 
             <div className="flex items-center justify-between sm:justify-end gap-4 w-full sm:w-auto pt-2 sm:pt-0 border-t sm:border-t-0 border-border/50">
               <div className="flex flex-col items-start sm:items-end font-mono">
-                <span className="text-[11px] text-muted-foreground uppercase tracking-wider font-medium">
+                <span className="text-xs text-muted-foreground uppercase tracking-wider font-medium">
                   Your Rating
                 </span>
                 <span className="text-xl sm:text-2xl font-bold text-foreground">
@@ -169,7 +169,7 @@ export default async function LeaderboardPage() {
                   Rankings ({profiles.length})
                 </span>
               </div>
-              <span className="font-mono text-[11px] text-muted-foreground">
+              <span className="font-mono text-xs text-muted-foreground">
                 Min 3 matches
               </span>
             </div>
@@ -178,7 +178,7 @@ export default async function LeaderboardPage() {
             <div className="hidden sm:block overflow-x-hidden">
               <table className="w-full text-left text-xs sm:text-sm border-collapse">
                 <thead>
-                  <tr className="border-b border-border bg-muted/20 text-muted-foreground font-mono text-[11px] uppercase tracking-wider">
+                  <tr className="border-b border-border bg-muted/20 text-muted-foreground font-mono text-xs uppercase tracking-wider">
                     <th className="py-3 px-4 text-center w-16">Rank</th>
                     <th className="py-3 px-4">Player</th>
                     <th className="py-3 px-4 text-center w-28">Rating</th>
@@ -237,7 +237,7 @@ export default async function LeaderboardPage() {
                         <td className="py-3 px-4">
                           <div className="flex items-center gap-2.5">
                             <div
-                              className="size-7 rounded-full flex items-center justify-center font-mono font-bold text-[10px] shrink-0 border border-primary/40 text-primary-foreground select-none"
+                              className="size-7 rounded-full flex items-center justify-center font-mono font-bold text-xs shrink-0 border border-primary/40 text-primary-foreground select-none"
                               style={{
                                 background:
                                   "linear-gradient(135deg, var(--primary), color-mix(in oklch, var(--primary) 65%, black))",
@@ -249,7 +249,7 @@ export default async function LeaderboardPage() {
                               {p.username}
                             </span>
                             {isMe && (
-                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-primary/15 text-primary border border-primary/25">
+                              <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-primary/15 text-primary border border-primary/25">
                                 You
                               </span>
                             )}
@@ -323,12 +323,12 @@ export default async function LeaderboardPage() {
                             {p.username}
                           </span>
                           {isMe && (
-                            <span className="font-mono text-[9px] px-1 py-0.5 rounded bg-primary/20 text-primary border border-primary/30">
+                            <span className="font-mono text-xs px-1 py-0.5 rounded bg-primary/20 text-primary border border-primary/30">
                               You
                             </span>
                           )}
                         </div>
-                        <div className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+                        <div className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
                           <span className="text-success font-medium">{p.wins}W</span>
                           <span>·</span>
                           <span className="text-destructive font-medium">{p.losses}L</span>
@@ -341,7 +341,7 @@ export default async function LeaderboardPage() {
                       <span className="text-xs font-bold text-foreground">
                         {p.rating}
                       </span>
-                      <span className="text-[10px] text-muted-foreground">
+                      <span className="text-xs text-muted-foreground">
                         rating
                       </span>
                     </div>
