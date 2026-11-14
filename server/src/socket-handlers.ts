@@ -4,6 +4,8 @@ import { handleCreateRoom, handleJoinRoom, handleLeaveRoom, getRoomByUserId, res
 import { handleStartMatch, handleRematch } from "./match";
 import { handleSubmitCode } from "./submit";
 import { DISCOVERY_CHANNEL, publishRooms } from "./discovery";
+import { clientErrorMessage } from "./client-errors";
+import { describeError } from "./errors";
 
 export function registerRoomHandlers(io: Server): void {
   // Serialize membership operations per verified identity, including reconnects.
@@ -21,8 +23,8 @@ export function registerRoomHandlers(io: Server): void {
         if (!allowDisconnected && !socket.connected) return;
         await operation();
       }).catch((error) => {
-        console.error(error instanceof Error ? error.message : String(error));
-        socket.emit("room-error", error instanceof Error ? error.message : "Room operation failed. Please retry.");
+        console.error(describeError(error));
+        socket.emit("room-error", clientErrorMessage(error));
         // A failed persistent leave must restore the optimistic client view.
         const room = getRoomByUserId(userId);
         if (socket.connected && room?.players.some((p) => p.socketId === socket.id)) {

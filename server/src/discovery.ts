@@ -1,6 +1,8 @@
 import { Server, Socket } from "socket.io";
 import { supabaseAdmin } from "./db";
 import type { Room } from "./rooms";
+import { clientErrorMessage } from "./client-errors";
+import { describeError } from "./errors";
 
 export const DISCOVERY_CHANNEL = "public-room-browser";
 export const OPEN_ROOM_TIMEOUT_MS = 5 * 60_000;
@@ -28,7 +30,10 @@ export async function createReservation(room: Room): Promise<void> {
     p_host: room.hostUserId, p_code: room.roomCode,
     p_visibility: room.visibility ?? "private",
   });
-  if (error || !data) throw new Error(error?.message ?? "Could not create room");
+  if (error || !data) {
+    console.error("Room creation failed:", describeError(error ?? "No reservation returned"));
+    throw new Error(clientErrorMessage(error ?? "Could not create room"));
+  }
   const saved = data as WaitingMatch;
   room.reservationId = saved.id;
   room.problemId = saved.problem_id;
@@ -51,7 +56,10 @@ export async function resetOpenRoomDeadline(room: Room): Promise<void> {
     .update({ open_expires_at: new Date(deadline).toISOString() })
     .eq("id", room.reservationId).eq("status", "waiting").is("player2_id", null)
     .select("id");
-  if (error) throw new Error("Could not set room expiry. Please retry.");
+  if (error) {
+    console.error("Room expiry update failed:", describeError(error));
+    throw new Error("Could not set room expiry. Please retry.");
+  }
   if (data?.length) room.openExpiresAt = deadline;
 }
 
@@ -60,7 +68,10 @@ export async function releaseReservation(room: Room, userId: string): Promise<vo
   const { error } = await supabaseAdmin.rpc("release_waiting_room", {
     p_match: room.reservationId, p_player: userId,
   });
-  if (error) throw new Error("Could not leave room. Please retry.");
+  if (error) {
+    console.error("Room release failed:", describeError(error));
+    throw new Error("Could not leave room. Please retry.");
+  }
 }
 
 export async function setHostAvailability(room: Room, available: boolean): Promise<void> {
@@ -70,7 +81,10 @@ export async function setHostAvailability(room: Room, available: boolean): Promi
     ...(available ? { expires_at: new Date(Date.now() + 60_000).toISOString() } : {}),
   }).eq("id", room.reservationId).eq("status", "waiting")
     .gt("expires_at", new Date().toISOString());
-  if (error) throw new Error("Could not update room availability");
+  if (error) {
+    console.error("Room availability update failed:", describeError(error));
+    throw new Error("Could not update room availability");
+  }
 }
 
 // Serialize reads AND sends so an older snapshot cannot overwrite a newer one.
@@ -93,7 +107,8 @@ export function publishRooms(io: Server, socket?: Socket): Promise<void> {
         mode: "Race", playerCount: 1,
       }));
       (socket ?? io.to(DISCOVERY_CHANNEL)).emit("rooms:list", list);
-    } catch {
+    } catch (error) {
+      console.error("Room discovery failed:", describeError(error));
       (socket ?? io.to(DISCOVERY_CHANNEL)).emit("rooms:error", "Room discovery is temporarily unavailable. Retrying…");
     }
   };

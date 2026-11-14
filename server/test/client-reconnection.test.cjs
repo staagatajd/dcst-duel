@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- Node test harness uses cjs. */
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -14,6 +15,8 @@ const compile = (file) => ts.transpileModule(fs.readFileSync(path.join(project, 
 const lobbyCode = compile("components/lobby-ui.tsx");
 const matchCode = compile("components/match-screen.tsx");
 const socketCode = compile("lib/socket.ts");
+const clientErrors = {};
+vm.runInNewContext(compile("server/src/client-errors.ts"), { exports: clientErrors });
 const flush = () => new Promise(setImmediate);
 
 function socketMock() {
@@ -95,6 +98,7 @@ function renderer(code, component, initialProps) {
       if (name === "lucide-react") return new Proxy({}, { get: (_, name) => name });
       if (name === "@/lib/supabase/client") return { createClient: () => supabase };
       if (name === "@/lib/socket") return { socket };
+      if (name === "@/server/src/client-errors") return clientErrors;
       if (name === "sonner") return { toast };
       if (name === "@/lib/fonts") return { pressStart2P: { className: "font" } };
       if (name === "@/lib/match-clock") return {
@@ -286,5 +290,25 @@ test("the visibility selector defaults to private and sends the chosen public se
   find(tree, (n) => n.props.children === "Create room" && n.props.onClick).props.onClick();
   assert.equal(h.socket.sent.at(-1).event, "create-room");
   assert.equal(h.socket.sent.at(-1).data.visibility, "public");
+  h.unmount();
+});
+
+test("the lobby masks unrecognized room errors in inline messages and toasts while preserving known guidance", async () => {
+  const h = renderer(lobbyCode, "LobbyUI", { username: "me", wins: 0, losses: 0 });
+  h.render(); await flush(); h.socket.receive("connect");
+  h.socket.receive("room-error", "private SQL text from an unexpected server failure");
+  assert.ok(find(h.render(), (node) => node.props.role === "alert" && node.props.children === clientErrors.GENERIC_CLIENT_ERROR));
+  h.socket.receive("rooms:error", { message: "private discovery error" });
+  assert.ok(find(h.render(), (node) => node.props.role === "alert" && node.props.children === clientErrors.GENERIC_CLIENT_ERROR));
+  h.socket.receive("rooms:error", "Room discovery is temporarily unavailable. Retrying…");
+  assert.ok(find(h.render(), (node) => node.props.children === "Room discovery is temporarily unavailable. Retrying…"));
+  h.socket.receive("room-state", { roomCode: "ABCDEF", status: "waiting", hostUsername: "me", players: [{ username: "me" }] });
+  h.render();
+  h.socket.receive("room-error", "private SQL text");
+  assert.equal(h.toasts.at(-1).error, clientErrors.GENERIC_CLIENT_ERROR);
+  for (const message of ["Too many attempts. Wait a minute.", "The judge is busy. Try again in a few seconds.", "Room is full or no longer available"]) {
+    h.socket.receive("room-error", message);
+    assert.equal(h.toasts.at(-1).error, message);
+  }
   h.unmount();
 });

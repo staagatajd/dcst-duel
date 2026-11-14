@@ -4,6 +4,7 @@ import { endMatch } from "./finish";
 import { supabaseAdmin } from "./db";
 import { createReservation, releaseReservation, resetOpenRoomDeadline, setHostAvailability, publishRooms, type WaitingMatch } from "./discovery";
 import { describeError } from "./errors";
+import { clientErrorMessage } from "./client-errors";
 
 export interface RoomPlayer {
   userId: string;
@@ -199,9 +200,9 @@ function recordRoomAttempt(
   limits.set(userId, entry);
 }
 
-function failJoin(socket: Socket, message: string): void {
+function failJoin(socket: Socket, message: unknown): void {
   recordRoomAttempt(failedJoinAttempts, socket.data.userId, 5);
-  socket.emit("room-error", message);
+  socket.emit("room-error", clientErrorMessage(message));
 }
 
 // Remove idle users too, even when they never send another event.
@@ -397,7 +398,8 @@ export async function handleJoinRoom(
     p_player: userId, p_code: code, p_public_only: publicOnly,
   });
   if (error || !data) {
-    failJoin(socket, error?.message ?? "Room is full or no longer available");
+    console.error("Room join failed:", describeError(error ?? "No reservation returned"));
+    failJoin(socket, error ?? "Room is full or no longer available");
     await publishRooms(io);
     return;
   }
@@ -423,7 +425,6 @@ export async function handleJoinRoom(
   clearOpenRoomTimer(room);
   delete room.openExpiresAt;
 
-  failedJoinAttempts.delete(userId);
   socket.join(code);
   socket.emit("room-joined", { roomCode: code });
   io.to(code).emit("room-state", toRoomState(room));

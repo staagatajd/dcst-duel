@@ -26,6 +26,7 @@ import { toast } from "sonner";
 import { MatchScreen, type MatchData } from "@/components/match-screen";
 import { ResultScreen, type MatchResultData } from "@/components/result-screen";
 import { captureMatchDeadline } from "@/lib/match-clock";
+import { clientErrorMessage } from "@/server/src/client-errors";
 import {
   ArenaHeader,
   ArenaPlayersBar,
@@ -525,12 +526,12 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
       roomStateRef.current = state;
     }
 
-    function onRoomError(message: string) {
+    function onRoomError(message: unknown) {
       setPendingRoom(null);
       if (roomStateRef.current !== null) {
-        toast.error(message);
+        toast.error(clientErrorMessage(message));
       } else {
-        setRoomError(message);
+        setRoomError(clientErrorMessage(message));
       }
       setStarting(false);
     }
@@ -594,9 +595,9 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
       setRoomsLoading(false);
       setDiscoveryError(null);
     }
-    function onRoomsError(message: string) {
+    function onRoomsError(message: unknown) {
       setRoomsLoading(false);
-      setDiscoveryError(message);
+      setDiscoveryError(clientErrorMessage(message));
     }
     function onRoomReset() {
       if (roomStateRef.current) toast.error("Your previous room is no longer available.");

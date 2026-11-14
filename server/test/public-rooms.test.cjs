@@ -17,6 +17,7 @@ const { rooms, clearGraceTimers, clearOpenRoomTimer, recoverWaitingRooms, mainta
 const { OPEN_ROOM_TIMEOUT_MS } = require("../src/discovery.ts");
 const { endMatch } = require("../src/finish.ts");
 const { cancelStaleMatches } = require("../src/cleanup.ts");
+const { GENERIC_CLIENT_ERROR } = require("../src/client-errors.ts");
 
 const event = (socket, name, predicate = () => true) => new Promise((resolve, reject) => {
   const cleanup = () => { clearTimeout(timer); socket.off(name, listener); socket.off("connect_error", onError); };
@@ -145,6 +146,74 @@ function shortOpenTimeout(t, ms = 180) {
 }
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("unexpected create/join failures are logged only on the server and known room errors keep their messages", async (t) => {
+  const db = database(), b = await backend(); t.after(() => b.close());
+  const host = await b.connect("host-errors"), guest = await b.connect("guest-errors");
+  const originalRpc = supabaseAdmin.rpc, originalError = console.error, logs = [];
+  console.error = (...args) => logs.push(args.map(String).join(" "));
+  t.after(() => { console.error = originalError; });
+  let failure;
+  supabaseAdmin.rpc = async (name, args) => {
+    if (failure?.rpc === name) {
+      if (failure.thrown) throw new Error(failure.message);
+      return { data: null, error: { message: failure.message, code: "42703", details: "private database details" } };
+    }
+    return originalRpc(name, args);
+  };
+  for (const [message, thrown, expected] of [
+    ["private create database error", false, GENERIC_CLIENT_ERROR],
+    ["private create network error", true, GENERIC_CLIENT_ERROR],
+    ["You are already in a room", false, "You are already in a room"],
+  ]) {
+    failure = { rpc: "create_waiting_room", message, thrown };
+    const refused = event(host, "room-error"); host.emit("create-room");
+    assert.equal(await refused, expected);
+    assert.equal(db.records.length, 0);
+  }
+  failure = undefined;
+  const created = event(host, "room-created"); host.emit("create-room", { visibility: "public" }); const { roomCode } = await created;
+  for (const [message, thrown, expected] of [
+    ["private join database error", false, GENERIC_CLIENT_ERROR],
+    ["private join network error", true, GENERIC_CLIENT_ERROR],
+    ["Room is full or no longer available", false, "Room is full or no longer available"],
+  ]) {
+    failure = { rpc: "reserve_room_slot", message, thrown };
+    const refused = event(guest, "room-error"); guest.emit("join-public-room", { roomCode });
+    assert.equal(await refused, expected);
+  }
+  for (const message of ["private create database error", "private create network error", "private join database error", "private join network error", "private database details"]) {
+    assert.ok(logs.some((line) => line.includes(message)), `Missing server log: ${message}`);
+  }
+  failure = undefined;
+  const joined = event(guest, "room-joined"); guest.emit("join-public-room", { roomCode }); await joined;
+});
+
+test("wrong guesses mixed with successful joins still block the user, including after reconnect", async (t) => {
+  const db = database(), b = await backend(); t.after(() => b.close());
+  const host = await b.connect("host-throttle"); let guest = await b.connect("guest-throttle");
+  const created = event(host, "room-created"); host.emit("create-room", { visibility: "public" }); const { roomCode } = await created;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const refused = event(guest, "room-error");
+    guest.emit(attempt % 2 ? "join-public-room" : "join-room", { roomCode: "ZZZZZZ" });
+    assert.equal(await refused, "Room not available");
+    if (attempt === 1 || attempt === 3) {
+      const joined = event(guest, "room-joined"); guest.emit("join-public-room", { roomCode }); await joined;
+      const alone = event(host, "room-state", (state) => state.players.length === 1);
+      guest.emit("leave-room"); await alone;
+    }
+  }
+  let blocked = event(guest, "room-error"); guest.emit("join-public-room", { roomCode });
+  assert.equal(await blocked, "Too many attempts. Wait a minute.");
+  assert.equal(db.records[0].player2_id, null);
+  guest.disconnect();
+  const deadline = Date.now() + 1000;
+  while (connectedUsers.has("guest-throttle") && Date.now() < deadline) await delay(5);
+  assert.equal(connectedUsers.has("guest-throttle"), false);
+  guest = await b.connect("guest-throttle");
+  blocked = event(guest, "room-error"); guest.emit("join-room", { roomCode });
+  assert.equal(await blocked, "Too many attempts. Wait a minute.");
+});
 
 test("duplicate creates and create/join requests during a running match are refused by the server", async (t) => {
   const db = database(), b = await backend(); t.after(() => b.close());
