@@ -26,7 +26,7 @@ import { toast } from "sonner";
 import { MatchScreen, type MatchData } from "@/components/match-screen";
 import { ResultScreen, type MatchResultData } from "@/components/result-screen";
 import { captureMatchDeadline } from "@/lib/match-clock";
-import { clientErrorMessage } from "@/server/src/client-errors";
+import { clientErrorMessage, GENERIC_CLIENT_ERROR } from "@/server/src/client-errors";
 import {
   ArenaHeader,
   ArenaPlayersBar,
@@ -372,6 +372,8 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
 
   // Tracks whether the logout button is loading.
   const [logoutLoading, setLogoutLoading] = useState(false);
+  const logoutInProgress = useRef(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(true);
   // Ref so socket listeners can read latest roomState without stale closure.
   const roomStateRef = useRef<RoomState | null>(null);
   useEffect(() => {
@@ -645,26 +647,39 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
     };
   }, [router]);
 
-  // ── Disconnect socket when the user logs out ─────────────────────────────
+  // ── Keep the preserved lobby in sync with the browser session ────────────
   useEffect(() => {
     const supabase = createClient();
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((event) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      setIsAuthenticated(Boolean(session));
       if (event === "SIGNED_OUT") {
         socket.disconnect();
+        router.replace("/");
+        router.refresh();
       }
     });
     return () => subscription.unsubscribe();
-  }, []);
+  }, [router]);
 
   // ── Logout handler ───────────────────────────────────────────────────────
   const handleLogout = async () => {
+    if (logoutInProgress.current) return;
+    logoutInProgress.current = true;
     setLogoutLoading(true);
-    const supabase = createClient();
-    await supabase.auth.signOut();
-    router.push("/");
-    router.refresh();
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.auth.signOut();
+      if (error) throw error;
+      // SIGNED_OUT handles navigation, including sign-outs from another tab.
+    } catch {
+      toast.error(GENERIC_CLIENT_ERROR);
+    } finally {
+      // Cache Components preserves this state when navigating away.
+      logoutInProgress.current = false;
+      setLogoutLoading(false);
+    }
   };
 
   // ── Room actions ─────────────────────────────────────────────────────────
@@ -716,6 +731,8 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
   const myRoomPlayer = roomState?.players.find((p) => p.username === username);
 
   // ── Render ─────────────────────────────────────────────────────────────────
+  if (!isAuthenticated) return <Toaster position="top-center" />;
+
   return (
     <div className="flex flex-col min-h-[100dvh] bg-background">
       <Toaster position="top-center" />

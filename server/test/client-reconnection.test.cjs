@@ -13,6 +13,7 @@ const compile = (file) => ts.transpileModule(fs.readFileSync(path.join(project, 
     jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
 }).outputText;
 const lobbyCode = compile("components/lobby-ui.tsx");
+const authCardCode = compile("components/auth-card.tsx");
 const matchCode = compile("components/match-screen.tsx");
 const socketCode = compile("lib/socket.ts");
 const clientErrors = {};
@@ -40,14 +41,41 @@ function socketMock() {
   };
 }
 
-function renderer(code, component, initialProps) {
+function authMock() {
+  const listeners = new Set();
+  const session = { access_token: "test-placeholder" };
+  return {
+    session, signOutCalls: 0,
+    async getSession() { return { data: { session: this.session } }; },
+    notify(event, nextSession) {
+      this.session = nextSession;
+      for (const callback of listeners) callback(event, nextSession);
+    },
+    onAuthStateChange(callback) {
+      listeners.add(callback);
+      callback("INITIAL_SESSION", this.session);
+      return { data: { subscription: { unsubscribe: () => listeners.delete(callback) } } };
+    },
+    async signOut() {
+      this.signOutCalls++;
+      this.notify("SIGNED_OUT", null);
+      return { error: null };
+    },
+    async signInWithPassword() {
+      this.notify("SIGNED_IN", session);
+      return { error: null };
+    },
+    get listenerCount() { return listeners.size; },
+  };
+}
+
+function renderer(code, component, initialProps, auth = authMock()) {
   const socket = socketMock(), timers = new Map(), slots = [], effects = [], toasts = [];
   let now = 1000, cursor = 0, nextTimer = 1, props = initialProps;
-  const router = { visits: [], push(url) { this.visits.push(url); }, refresh() {} };
-  const supabase = { auth: {
-    async getSession() { return { data: { session: { access_token: "test-placeholder" } } }; },
-    onAuthStateChange() { return { data: { subscription: { unsubscribe() {} } } }; },
-  } };
+  const router = { visits: [], refreshes: 0,
+    push(url) { this.visits.push(url); }, replace(url) { this.visits.push(url); },
+    refresh() { this.refreshes++; } };
+  const supabase = { auth };
   const element = (type, props, key) => ({ type, props: props ?? {}, key });
   const schedule = (callback, delay, repeat) => {
     const id = nextTimer++;
@@ -122,6 +150,12 @@ function renderer(code, component, initialProps) {
     return tree;
   }
   function unmount() { for (const slot of slots) slot?.cleanup?.(); }
+  // Activity removes effects while preserving state and refs across navigation.
+  function hide() {
+    slots.forEach((slot, index) => {
+      if (slot?.deps) { slot.cleanup?.(); slots[index] = undefined; }
+    });
+  }
   function advance(ms) {
     now += ms;
     for (const [id, timer] of [...timers]) {
@@ -130,7 +164,7 @@ function renderer(code, component, initialProps) {
       timer.callback();
     }
   }
-  return { socket, timers, router, toasts, render, unmount, advance, now: () => now };
+  return { socket, timers, router, toasts, auth, render, unmount, hide, advance, now: () => now };
 }
 
 function find(tree, predicate) {
@@ -138,9 +172,118 @@ function find(tree, predicate) {
     for (const child of tree) { const found = find(child, predicate); if (found) return found; }
   } else if (tree && typeof tree === "object") {
     if (predicate(tree)) return tree;
-    return find(tree.props?.children, predicate);
+    return find(tree.props?.children, predicate) ?? find(tree.props?.rightContent, predicate);
   }
 }
+
+const logoutButton = (h) => find(h.render(), (node) => node.props["aria-label"] === "Log out");
+const lobbyProps = { username: "me", wins: 0, losses: 0 };
+
+test("logout/login cycles restore idle state even when Activity preserves the lobby", async () => {
+  const auth = authMock();
+  auth.session = null;
+  const lobby = renderer(lobbyCode, "LobbyUI", lobbyProps, auth);
+  const login = renderer(authCardCode, "AuthCard", {}, auth);
+  async function logIn() {
+    let tree = login.render();
+    find(tree, (node) => node.props.id === "login-email").props.onChange({ target: { value: "test@example.com" } });
+    find(tree, (node) => node.props.id === "login-password").props.onChange({ target: { value: "test-password" } });
+    tree = login.render();
+    await find(tree, (node) => node.type === "form").props.onSubmit({ preventDefault() {} });
+    assert.equal(login.router.visits.at(-1), "/lobby");
+  }
+  await logIn();
+  for (let cycle = 0; cycle < 3; cycle++) {
+    const button = logoutButton(lobby);
+    assert.equal(button.props.disabled, false);
+    assert.ok(find(button, (node) => node.props.children === "Log out"));
+    const logout = button.props.onClick();
+    await logout;
+    assert.equal(logoutButton(lobby), undefined);
+    assert.equal(lobby.router.visits.at(-1), "/");
+    assert.equal(lobby.socket.connected, false);
+    lobby.hide();
+    assert.equal(auth.listenerCount, 0);
+    await logIn();
+    lobby.render(); // INITIAL_SESSION restores auth on the preserved page.
+    assert.equal(logoutButton(lobby).props.disabled, false);
+    assert.equal(auth.listenerCount, 1);
+  }
+  lobby.unmount();
+  const refreshed = renderer(lobbyCode, "LobbyUI", lobbyProps, auth);
+  assert.equal(logoutButton(refreshed).props.disabled, false);
+  refreshed.unmount();
+  auth.session = null;
+  const signedOut = renderer(lobbyCode, "LobbyUI", lobbyProps, auth);
+  signedOut.render();
+  assert.equal(logoutButton(signedOut), undefined);
+  signedOut.unmount(); login.unmount();
+  await flush();
+});
+
+test("pending logout shows loading and rejects duplicate requests before a rerender", async () => {
+  const h = renderer(lobbyCode, "LobbyUI", lobbyProps);
+  let finish;
+  h.auth.signOut = () => {
+    h.auth.signOutCalls++;
+    return new Promise((resolve) => { finish = resolve; });
+  };
+  const button = logoutButton(h);
+  const pending = button.props.onClick();
+  await button.props.onClick();
+  assert.equal(h.auth.signOutCalls, 1);
+  const busy = logoutButton(h);
+  assert.equal(busy.props.disabled, true);
+  assert.ok(find(busy, (node) => node.props.children === "Logging out…"));
+  assert.equal(h.router.visits.length, 0);
+  h.auth.notify("SIGNED_OUT", null);
+  assert.equal(logoutButton(h), undefined);
+  h.hide(); // Navigation can hide the lobby before signOut resolves.
+  finish({ error: null });
+  await pending;
+  await h.auth.signInWithPassword();
+  h.render();
+  assert.equal(logoutButton(h).props.disabled, false);
+  h.unmount();
+});
+
+for (const failure of ["returned", "thrown", "session removed"]) {
+  test(`logout recovers from a ${failure} error without exposing raw errors`, async () => {
+    const h = renderer(lobbyCode, "LobbyUI", lobbyProps);
+    h.auth.signOut = async () => {
+      const error = new Error("private upstream details");
+      if (failure === "thrown") throw error;
+      // Installed auth-js removes the session even for some returned errors.
+      if (failure === "session removed") h.auth.notify("SIGNED_OUT", null);
+      return { error };
+    };
+    await logoutButton(h).props.onClick();
+    assert.equal(h.toasts[0].error, clientErrors.GENERIC_CLIENT_ERROR);
+    if (failure === "session removed") {
+      assert.equal(logoutButton(h), undefined);
+      assert.equal(h.router.visits.at(-1), "/");
+      h.auth.notify("SIGNED_IN", { access_token: "new-placeholder" });
+    } else {
+      assert.equal(h.router.visits.length, 0);
+    }
+    assert.equal(logoutButton(h).props.disabled, false);
+    h.auth.signOut = authMock().signOut;
+    await logoutButton(h).props.onClick();
+    assert.equal(logoutButton(h), undefined);
+    h.unmount();
+  });
+}
+
+test("external SIGNED_OUT removes authenticated actions and refreshes the route", () => {
+  const h = renderer(lobbyCode, "LobbyUI", lobbyProps);
+  assert.ok(logoutButton(h));
+  h.auth.notify("SIGNED_OUT", null);
+  assert.equal(logoutButton(h), undefined);
+  assert.equal(h.router.visits.at(-1), "/");
+  assert.equal(h.router.refreshes, 1);
+  h.unmount();
+  assert.equal(h.auth.listenerCount, 0);
+});
 
 test("auth initialization waits for a handshake; each connection uses the latest token", async () => {
   const socket = socketMock();
