@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { Server, Socket } from "socket.io";
 import { endMatch } from "./finish";
 import { supabaseAdmin } from "./db";
-import { createReservation, releaseReservation, setHostAvailability, publishRooms, type WaitingMatch } from "./discovery";
+import { createReservation, releaseReservation, resetOpenRoomDeadline, setHostAvailability, publishRooms, type WaitingMatch } from "./discovery";
 import { describeError } from "./errors";
 
 export interface RoomPlayer {
@@ -41,6 +41,8 @@ export interface Room {
   endsAt?: number;
   ending?: boolean;
   matchTimer?: ReturnType<typeof setTimeout>;
+  openExpiresAt?: number;
+  openRoomTimer?: ReturnType<typeof setTimeout>;
   graceTimers?: Map<string, ReturnType<typeof setTimeout>>;
   matchStarting?: MatchStartingPayload;
   pendingLeaves?: Set<string>;
@@ -62,6 +64,49 @@ export interface PublicRoomState {
 export const rooms = new Map<string, Room>();
 
 export const DISCONNECT_GRACE_MS = 45_000;
+
+export function clearOpenRoomTimer(room: Room): void {
+  clearTimeout(room.openRoomTimer);
+  delete room.openRoomTimer;
+}
+
+function closeExpiredRoom(io: Server, room: Room): void {
+  if (rooms.get(room.roomCode) !== room) return;
+  clearOpenRoomTimer(room);
+  clearGraceTimers(room);
+  for (const player of room.players) {
+    io.to(player.socketId).emit("room-closed", { reason: "Room expired", hostUsername: "The room" });
+    io.sockets.sockets.get(player.socketId)?.leave(room.roomCode);
+  }
+  rooms.delete(room.roomCode);
+}
+
+/** PostgreSQL decides whether expiry or a concurrent guest reservation wins. */
+function scheduleOpenRoomExpiry(io: Server, room: Room, retryMs?: number): void {
+  clearOpenRoomTimer(room);
+  if (!room.openExpiresAt || !room.reservationId || room.status !== "waiting") return;
+  const reservationId = room.reservationId;
+  room.openRoomTimer = setTimeout(async () => {
+    delete room.openRoomTimer;
+    if (rooms.get(room.roomCode) !== room || room.status !== "waiting" || room.players.length !== 1 ||
+        room.players[0].disconnected) return;
+    try {
+      const { data, error } = await supabaseAdmin.from("matches")
+        .update({ status: "finished", end_reason: "cancelled", ended_at: new Date().toISOString(), host_available: false })
+        .eq("id", reservationId).eq("status", "waiting").is("player2_id", null).eq("host_available", true)
+        .lte("open_expires_at", new Date().toISOString()).select("id");
+      if (error) throw error;
+      // A successful join clears open_expires_at atomically, even if its RPC
+      // response is delayed and the guest has not reached the memory cache yet.
+      if (data?.length) closeExpiredRoom(io, room);
+      await publishRooms(io);
+    } catch (error) {
+      console.error(`Open-room expiry failed: ${describeError(error)}`);
+      if (rooms.get(room.roomCode) === room) scheduleOpenRoomExpiry(io, room, 3000);
+    }
+  }, retryMs ?? Math.max(0, room.openExpiresAt - Date.now()));
+  room.openRoomTimer.unref();
+}
 
 export function clearGraceTimers(room: Room): void {
   for (const timer of room.graceTimers?.values() ?? []) clearTimeout(timer);
@@ -96,6 +141,7 @@ export async function resumeRoom(io: Server, socket: Socket): Promise<void> {
   io.to(room.roomCode).emit("room-state", toRoomState(room));
   if (room.hostUserId === player.userId && room.status !== "playing") {
     await setHostAvailability(room, true);
+    scheduleOpenRoomExpiry(io, room);
     if (room.visibility) await publishRooms(io);
   }
   if (room.status === "playing" && room.matchStarting) {
@@ -243,8 +289,11 @@ export async function handleCreateRoom(io: Server, socket: Socket, payload?: { v
   }
 
   // A player can only be in one room at a time
-  if (getRoomByUserId(userId)) {
-    socket.emit("room-error", "You are already in a room");
+  const existingRoom = getRoomByUserId(userId);
+  if (existingRoom) {
+    socket.emit("room-error", existingRoom.status === "playing"
+      ? "You are already in a match. Leave it first."
+      : "You already have an open room. Leave it first.");
     return;
   }
 
@@ -277,6 +326,7 @@ export async function handleCreateRoom(io: Server, socket: Socket, payload?: { v
     return;
   }
   rooms.set(roomCode, room);
+  scheduleOpenRoomExpiry(io, room);
   socket.join(roomCode);
 
   socket.emit("room-created", { roomCode });
@@ -314,8 +364,11 @@ export async function handleJoinRoom(
   }
 
   // Check if player is already in a room
-  if (getRoomByUserId(userId)) {
-    failJoin(socket, "You are already in a room");
+  const existingRoom = getRoomByUserId(userId);
+  if (existingRoom) {
+    failJoin(socket, existingRoom.status === "playing"
+      ? "You are already in a match. Leave it first."
+      : "You already have an open room. Leave it first.");
     return;
   }
 
@@ -350,6 +403,10 @@ export async function handleJoinRoom(
   }
   if (!socket.connected || rooms.get(code) !== room || room.players.length >= 2) {
     await releaseReservation({ ...room, reservationId: (data as WaitingMatch).id }, userId);
+    if (rooms.get(code) === room && room.players.length === 1) {
+      await resetOpenRoomDeadline(room);
+      scheduleOpenRoomExpiry(io, room);
+    }
     failJoin(socket, "Room is no longer available");
     await publishRooms(io);
     return;
@@ -363,6 +420,8 @@ export async function handleJoinRoom(
     rating: socket.data.rating,
   });
   room.status = "ready";
+  clearOpenRoomTimer(room);
+  delete room.openExpiresAt;
 
   failedJoinAttempts.delete(userId);
   socket.join(code);
@@ -471,7 +530,7 @@ export async function recoverWaitingRooms(io: Server): Promise<void> {
   const { error: expiredError } = await supabaseAdmin.rpc("expire_waiting_rooms");
   if (expiredError) throw new Error(`Waiting-room expiry failed: ${describeError(expiredError)}. Verify the public-room migration is applied`);
   const { data, error } = await supabaseAdmin.from("matches")
-    .select("id, room_code, player1_id, player2_id, problem_id, visibility, expires_at, host:profiles!matches_player1_id_fkey(username,rating), guest:profiles!matches_player2_id_fkey(username,rating)")
+    .select("id, room_code, player1_id, player2_id, problem_id, visibility, expires_at, open_expires_at, host:profiles!matches_player1_id_fkey(username,rating), guest:profiles!matches_player2_id_fkey(username,rating)")
     .eq("status", "waiting").not("room_code", "is", null).limit(500);
   if (error) throw new Error(`Waiting-room recovery query failed: ${describeError(error)}`);
   const recovered: Room[] = [];
@@ -482,6 +541,7 @@ export async function recoverWaitingRooms(io: Server): Promise<void> {
       roomCode: row.room_code, hostUserId: row.player1_id,
       visibility: row.visibility, reservationId: row.id, problemId: row.problem_id,
       status: row.player2_id ? "ready" : "waiting",
+      openExpiresAt: row.open_expires_at ? Date.parse(row.open_expires_at) : undefined,
       players: [{ userId: row.player1_id, ...host, socketId: "", disconnected: true }],
     };
     if (row.player2_id && guest) room.players.push({
@@ -497,8 +557,12 @@ export async function recoverWaitingRooms(io: Server): Promise<void> {
   // when a later database operation fails and initialization must retry.
   for (const room of recovered) {
     const previous = rooms.get(room.roomCode);
-    if (previous) clearGraceTimers(previous);
+    if (previous) {
+      clearGraceTimers(previous);
+      clearOpenRoomTimer(previous);
+    }
     rooms.set(room.roomCode, room);
+    scheduleOpenRoomExpiry(io, room);
     room.graceTimers = new Map();
     for (const player of room.players) {
       player.disconnectDeadline = Date.now() + DISCONNECT_GRACE_MS;
@@ -515,10 +579,16 @@ export async function maintainWaitingRooms(io: Server): Promise<void> {
       // A guest can leave a finished round while the database is unavailable.
       // Retry creating the host's next waiting record without reopening history.
       await createReservation(room);
+      scheduleOpenRoomExpiry(io, room);
       const host = room.players.find((p) => p.userId === room.hostUserId);
       if (host?.disconnected) await setHostAvailability(room, false);
     }
     if (room.reservationId && room.status !== "playing") {
+      // Recover a deadline write that failed after releasing a guest's slot.
+      if (room.status === "waiting" && room.players.length === 1 && !room.openExpiresAt) {
+        await resetOpenRoomDeadline(room);
+        scheduleOpenRoomExpiry(io, room);
+      }
       const hostAvailable = room.players.some((p) => p.userId === room.hostUserId && !p.disconnected);
       await setHostAvailability(room, hostAvailable);
     }
@@ -531,12 +601,7 @@ export async function maintainWaitingRooms(io: Server): Promise<void> {
   const live = new Set((data ?? []).map((row) => row.id));
   for (const room of rooms.values()) {
     if (!room.reservationId || room.status === "playing" || live.has(room.reservationId)) continue;
-    clearGraceTimers(room);
-    for (const player of room.players) {
-      io.to(player.socketId).emit("room-closed", { reason: "Room expired", hostUsername: "The room" });
-      io.sockets.sockets.get(player.socketId)?.leave(room.roomCode);
-    }
-    rooms.delete(room.roomCode);
+    closeExpiredRoom(io, room);
   }
   await publishRooms(io);
 }
@@ -567,6 +632,7 @@ async function removePlayer(io: Server, room: Room, userId: string): Promise<voi
 
   if (isHost) {
     // Host leaves: notify guest and delete the room
+    clearOpenRoomTimer(room);
     clearGraceTimers(room);
     const guest = room.players.find((p) => p.userId !== userId);
     if (guest) {
@@ -598,7 +664,10 @@ async function removePlayer(io: Server, room: Room, userId: string): Promise<voi
       } catch {
         io.to(room.roomCode).emit("room-error", "Could not reopen room. Retrying…");
       }
+    } else if (room.reservationId && room.visibility) {
+      await resetOpenRoomDeadline(room);
     }
+    scheduleOpenRoomExpiry(io, room);
     io.to(room.roomCode).emit("room-state", toRoomState(room));
     // Match setup may have been cancelled while the remaining host was offline.
     for (const offline of [...room.players]) {

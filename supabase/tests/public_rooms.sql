@@ -62,6 +62,14 @@ BEGIN
  END IF;
  m := public.create_waiting_room(h,'SECRET','private'); -- code reuse after closure
  UPDATE public.matches SET player2_id=g, status='in_progress' WHERE id=m.id;
+ rejected := FALSE;
+ BEGIN PERFORM public.create_waiting_room(h,'SECOND','public');
+ EXCEPTION WHEN raise_exception THEN rejected := TRUE; END;
+ IF NOT rejected THEN RAISE EXCEPTION 'Running host created another room'; END IF;
+ rejected := FALSE;
+ BEGIN PERFORM public.create_waiting_room(g,'SECOND','public');
+ EXCEPTION WHEN raise_exception THEN rejected := TRUE; END;
+ IF NOT rejected THEN RAISE EXCEPTION 'Running guest created another room'; END IF;
  PERFORM public.finish_match(m.id,h,FALSE,'accepted',TRUE);
  rejected := FALSE;
  BEGIN PERFORM public.reserve_room_slot(t,'SECRET',FALSE);
@@ -80,6 +88,51 @@ BEGIN
  IF (SELECT count(*) FROM pg_policies WHERE schemaname='public' AND tablename='matches') <> 1 THEN
    RAISE EXCEPTION 'Participant-only match RLS changed';
  END IF;
+END $$;
+
+-- Empty-room expiry and host leave must never advance leaderboard eligibility.
+DO $$
+DECLARE
+ h UUID := '10000000-0000-0000-0000-000000000001';
+ g UUID := '10000000-0000-0000-0000-000000000002';
+ m public.matches;
+ before_stats JSONB;
+ after_stats JSONB;
+ rejected BOOLEAN := FALSE;
+BEGIN
+ UPDATE public.profiles SET rated_matches=2 WHERE id IN (h,g);
+ SELECT jsonb_agg(to_jsonb(p) ORDER BY id) INTO before_stats
+ FROM public.profiles p WHERE id IN (h,g);
+ m := public.create_waiting_room(h,'EXPIRE','public');
+ -- The presence lease is healthy; only the fixed open deadline has elapsed.
+ UPDATE public.matches SET expires_at=now()+interval '1 minute',
+   open_expires_at=now()-interval '1 second' WHERE id=m.id;
+ BEGIN PERFORM public.reserve_room_slot(g,'EXPIRE',TRUE);
+ EXCEPTION WHEN raise_exception THEN rejected := TRUE; END;
+ IF NOT rejected THEN RAISE EXCEPTION 'Join ignored the open deadline'; END IF;
+ PERFORM public.expire_waiting_rooms();
+ IF NOT EXISTS (SELECT 1 FROM public.matches WHERE id=m.id AND status='finished'
+                AND end_reason='cancelled' AND player2_id IS NULL AND NOT host_available) THEN
+   RAISE EXCEPTION 'Open deadline did not cancel the empty room';
+ END IF;
+ m := public.create_waiting_room(h,'LEAVES','public');
+ PERFORM public.release_waiting_room(m.id,h);
+ SELECT jsonb_agg(to_jsonb(p) ORDER BY id) INTO after_stats
+ FROM public.profiles p WHERE id IN (h,g);
+ IF before_stats IS DISTINCT FROM after_stats
+    OR EXISTS (SELECT 1 FROM public.profiles WHERE id IN (h,g) AND rated_matches >= 3) THEN
+   RAISE EXCEPTION 'Cancellation changed ratings, stats, or three-match eligibility';
+ END IF;
+ -- A join atomically removes the open deadline and refreshes its presence lease.
+ m := public.create_waiting_room(h,'JOINED','public');
+ UPDATE public.matches SET open_expires_at=now()+interval '1 second' WHERE id=m.id;
+ m := public.reserve_room_slot(g,'JOINED',TRUE);
+ IF m.open_expires_at IS NOT NULL THEN RAISE EXCEPTION 'Join retained the empty-room deadline'; END IF;
+ PERFORM public.expire_waiting_rooms();
+ IF (SELECT status FROM public.matches WHERE id=m.id) <> 'waiting' THEN
+   RAISE EXCEPTION 'Expiry cancelled a joined room';
+ END IF;
+ PERFORM public.release_waiting_room(m.id,h);
 END $$;
 -- Exercise the actual participant-only RLS with an authenticated connection.
 SELECT public.create_waiting_room('10000000-0000-0000-0000-000000000001','RLSAAA','public');

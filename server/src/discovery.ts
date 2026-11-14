@@ -3,6 +3,15 @@ import { supabaseAdmin } from "./db";
 import type { Room } from "./rooms";
 
 export const DISCOVERY_CHANNEL = "public-room-browser";
+export const OPEN_ROOM_TIMEOUT_MS = 5 * 60_000;
+
+function openRoomTimeoutMs(): number {
+  const testTimeout = Number(process.env.TEST_OPEN_ROOM_TIMEOUT_MS);
+  return process.env.NODE_ENV === "test" && Number.isInteger(testTimeout) &&
+    testTimeout > 0 && testTimeout <= 2_147_483_647
+    ? testTimeout : OPEN_ROOM_TIMEOUT_MS;
+}
+
 export interface WaitingMatch {
   id: string;
   room_code: string;
@@ -11,6 +20,7 @@ export interface WaitingMatch {
   problem_id: string;
   visibility: "public" | "private";
   expires_at: string;
+  open_expires_at: string | null;
 }
 
 export async function createReservation(room: Room): Promise<void> {
@@ -22,6 +32,27 @@ export async function createReservation(room: Room): Promise<void> {
   const saved = data as WaitingMatch;
   room.reservationId = saved.id;
   room.problemId = saved.problem_id;
+  try {
+    await resetOpenRoomDeadline(room);
+    if (!room.openExpiresAt) throw new Error("Room is no longer available");
+  } catch (error) {
+    await releaseReservation(room, room.hostUserId);
+    delete room.reservationId;
+    throw error;
+  }
+}
+
+/** Start a fresh deadline when a host begins waiting alone, never on renewal. */
+export async function resetOpenRoomDeadline(room: Room): Promise<void> {
+  if (!room.reservationId) return;
+  delete room.openExpiresAt;
+  const deadline = Date.now() + openRoomTimeoutMs();
+  const { data, error } = await supabaseAdmin.from("matches")
+    .update({ open_expires_at: new Date(deadline).toISOString() })
+    .eq("id", room.reservationId).eq("status", "waiting").is("player2_id", null)
+    .select("id");
+  if (error) throw new Error("Could not set room expiry. Please retry.");
+  if (data?.length) room.openExpiresAt = deadline;
 }
 
 export async function releaseReservation(room: Room, userId: string): Promise<void> {
@@ -52,6 +83,7 @@ export function publishRooms(io: Server, socket?: Socket): Promise<void> {
         .select("room_code, profiles!matches_player1_id_fkey(username), problems(title)")
         .eq("visibility", "public").eq("status", "waiting")
         .eq("host_available", true).is("player2_id", null)
+        .gt("open_expires_at", new Date().toISOString())
         .gt("expires_at", new Date().toISOString()).order("room_code").limit(500);
       if (error) throw error;
       const list = (data ?? []).map((row) => ({
