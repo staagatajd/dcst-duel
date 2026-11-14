@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- PostgreSQL test runner uses cjs. */
 // Create and remove a disposable PostgreSQL database. Never uses Supabase credentials.
 // Override POSTGRES_BIN if PostgreSQL is installed elsewhere.
 const fs = require("node:fs");
@@ -30,15 +31,18 @@ try {
   run("pg_ctl", ["-D", data, "-l", path.join(root, "postgres.log"), "-o", "-p 15439 -h 127.0.0.1", "-w", "start"]);
   started = true;
   const prelude = path.join(root, "bootstrap.sql");
-  fs.writeFileSync(prelude, `CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
+  fs.writeFileSync(prelude, `CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role; CREATE ROLE supabase_auth_admin;
 CREATE SCHEMA auth;
-CREATE TABLE auth.users (id uuid PRIMARY KEY, raw_user_meta_data jsonb);
+-- Existing room/rating fixtures omit email; give those local-only fixtures a valid default.
+CREATE TABLE auth.users (id uuid PRIMARY KEY, raw_user_meta_data jsonb, email text DEFAULT '2300123@vsu.edu.ph');
+GRANT USAGE ON SCHEMA auth, public TO supabase_auth_admin;
+GRANT SELECT, INSERT, UPDATE ON auth.users TO supabase_auth_admin;
 CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE SQL AS 'SELECT nullif(current_setting(''request.jwt.claim.sub'', true), '''')::uuid';
 `);
   const files = [prelude,
     ...fs.readdirSync(path.join(repo, "supabase/migrations")).filter((file) => file.endsWith(".sql")).sort()
       .map((file) => "supabase/migrations/" + file),
-    "supabase/tests/finish_match.sql", "supabase/tests/public_rooms.sql"];
+    "supabase/tests/finish_match.sql", "supabase/tests/public_rooms.sql", "supabase/tests/signup_emails.sql"];
   for (const file of files) {
     run("psql", ["-h", "127.0.0.1", "-p", "15439", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-f", path.resolve(repo, file)]);
     console.log(path.basename(file) + ": passed");

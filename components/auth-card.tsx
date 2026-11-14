@@ -144,8 +144,14 @@ export function AuthCard() {
     )) {
       showSignUpSuccess();
     } else if (isSignUp && (
+      message.includes("please use your vsu student email") ||
+      message.includes("database error saving new user")
+    )) {
+      // Supabase Auth can hide a trigger refusal behind a generic database error.
+      // Do not infer username availability or expose the private email allowlist.
+      setErrorMessage("Please use your VSU student email.");
+    } else if (isSignUp && (
       message.includes("profiles_username_key") ||
-      message.includes("database error saving new user") ||
       message.includes("username is already taken") ||
       (message.includes("unique") && message.includes("username"))
     )) {
