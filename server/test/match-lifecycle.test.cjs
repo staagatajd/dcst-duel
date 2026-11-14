@@ -361,6 +361,84 @@ test("a rematch cannot repeat the previous problem if no alternative exists", as
   assert.ok(events.some((e) => e.event === "room-error" && e.data.includes("No different problem")));
 });
 
+function useProblemPool(problems) {
+  const normalQuery = query;
+  query = async (table, request) => table === "problems" && request.columns === "id"
+    ? { data: problems.filter((problem) => Object.entries(request)
+        .every(([key, value]) => !(key in problem) || problem[key] === value))
+        .map(({ id }) => ({ id })), error: null }
+    : normalQuery(table, request);
+}
+
+test("new matches never pick an inactive problem", async (t) => {
+  const random = Math.random;
+  Math.random = () => 0;
+  t.after(() => { Math.random = random; });
+  useProblemPool([
+    { id: "c3bb1607-5713-4796-a789-cde5758a84bd", is_active: false },
+    { id: "active-problem", is_active: true },
+  ]);
+  room.status = "ready";
+  delete room.matchId;
+  await handleStartMatch(io, host);
+  assert.equal(room.problemId, "active-problem");
+  assert.equal(events.filter((e) => e.event === "match-starting").length, 1);
+});
+
+test("rematches exclude both inactive problems and the previous active problem", async (t) => {
+  const random = Math.random;
+  Math.random = () => 0;
+  t.after(() => { Math.random = random; });
+  await endMatch(io, room, { type: "time_up" });
+  useProblemPool([
+    { id: "c3bb1607-5713-4796-a789-cde5758a84bd", is_active: false },
+    { id: "problem", is_active: true },
+    { id: "next-problem", is_active: true },
+  ]);
+  await handleRematch(io, host);
+  await handleRematch(io, guest);
+  assert.equal(room.problemId, "next-problem");
+  assert.equal(events.filter((e) => e.event === "match-starting").length, 1);
+});
+
+test("inactive alternatives cannot satisfy the different-problem rematch rule", async () => {
+  await endMatch(io, room, { type: "time_up" });
+  useProblemPool([
+    { id: "problem", is_active: true },
+    { id: "c3bb1607-5713-4796-a789-cde5758a84bd", is_active: false },
+  ]);
+  await handleRematch(io, host);
+  await handleRematch(io, guest);
+  assert.equal(room.status, "ready");
+  assert.equal(events.some((e) => e.event === "match-starting"), false);
+  assert.ok(events.some((e) => e.event === "room-error" && e.data.includes("No different problem")));
+});
+
+for (const problems of [[], [{ id: "hidden-problem", is_active: false }]]) {
+  test(`new matches report No problems available with ${problems.length ? "only inactive problems" : "no problems"}`, async () => {
+    useProblemPool(problems);
+    room.status = "ready";
+    delete room.matchId;
+    await handleStartMatch(io, host);
+    assert.equal(room.status, "ready");
+    assert.equal(room.matchId, undefined);
+    assert.equal(events.some((e) => e.event === "match-starting"), false);
+    assert.ok(events.some((e) => e.event === "room-error" && e.data === "No problems available"));
+  });
+
+  test(`rematches report No problems available with ${problems.length ? "only inactive problems" : "no problems"}`, async () => {
+    await endMatch(io, room, { type: "time_up" });
+    useProblemPool(problems);
+    await handleRematch(io, host);
+    await handleRematch(io, guest);
+    assert.equal(room.status, "ready");
+    assert.equal(room.matchId, undefined);
+    assert.equal(room.rematchReady.size, 0);
+    assert.equal(events.some((e) => e.event === "match-starting"), false);
+    assert.ok(events.some((e) => e.event === "room-error" && e.data === "No problems available"));
+  });
+}
+
 async function disconnectSocket(socket) {
   socket.connected = false;
   io.sockets.sockets.delete(socket.id);

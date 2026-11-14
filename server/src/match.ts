@@ -6,19 +6,22 @@ import { publishRooms } from "./discovery";
 
 export const MATCH_TIME_LIMIT_SECONDS = 15 * 60;
 
-// Pick one random problem id from the database.
-// Returns null if there is a database error or no problems exist.
-async function pickRandomProblemId(previousProblemId?: string): Promise<string | null> {
-  const { data, error } = await supabaseAdmin.from("problems").select("id");
+// Pick one active problem, excluding the previous round on rematch.
+// Distinguish an empty active pool from a pool containing only the previous problem.
+async function pickRandomProblemId(previousProblemId?: string): Promise<{
+  problemId: string | null;
+  hasActiveProblems: boolean;
+}> {
+  const { data, error } = await supabaseAdmin.from("problems").select("id").eq("is_active", true);
 
   if (error || !data || data.length === 0) {
-    return null;
+    return { problemId: null, hasActiveProblems: false };
   }
 
   const candidates = data.filter((problem) => problem.id !== previousProblemId);
-  if (candidates.length === 0) return null;
+  if (candidates.length === 0) return { problemId: null, hasActiveProblems: true };
   const pick = candidates[Math.floor(Math.random() * candidates.length)];
-  return pick.id as string;
+  return { problemId: pick.id as string, hasActiveProblems: true };
 }
 
 // What both players are allowed to see about a problem.
@@ -128,7 +131,9 @@ export async function handleStartMatch(
   };
 
   try {
-    const problemId = room.reservationId ? room.problemId : await pickRandomProblemId(room.lastProblemId);
+    const { problemId, hasActiveProblems } = room.reservationId
+      ? { problemId: room.problemId, hasActiveProblems: Boolean(room.problemId) }
+      : await pickRandomProblemId(room.lastProblemId);
 
     // The room may have changed while we waited (a player left).
     // If so, stop quietly. The leave code already fixed the status.
@@ -142,7 +147,7 @@ export async function handleStartMatch(
 
     if (!problemId) {
       await undoLock();
-      io.to(room.roomCode).emit("room-error", room.lastProblemId
+      io.to(room.roomCode).emit("room-error", hasActiveProblems && room.lastProblemId
         ? "No different problem available. Add another problem before starting a rematch."
         : "No problems available");
       return;

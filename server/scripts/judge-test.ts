@@ -2,11 +2,11 @@
 // Usage (in the server folder): npx tsx --env-file=.env scripts/judge-test.ts
 import { judgeSubmission, JudgeTest, SubmissionLanguage } from "../src/judge";
 
-// The tests of the "Even or Odd" problem.
+// A few tests of the "Digit Sum" problem (including a negative number and zero).
 const tests: JudgeTest[] = [
-  { input: "4", expectedOutput: "Even" },
-  { input: "7", expectedOutput: "Odd" },
-  { input: "0", expectedOutput: "Even" },
+  { input: "-5072", expectedOutput: "14" },
+  { input: "99", expectedOutput: "18" },
+  { input: "0", expectedOutput: "0" },
 ];
 
 const cases: {
@@ -18,14 +18,14 @@ const cases: {
   {
     name: "correct python",
     language: "python",
-    code: 'n = int(input())\nprint("Even" if n % 2 == 0 else "Odd")',
+    code: 'n = abs(int(input()))\nprint(sum(int(digit) for digit in str(n)))',
     expected: "accepted 3/3",
   },
   {
     name: "wrong python",
     language: "python",
-    code: 'print("Even")',
-    expected: "wrong_answer 2/3",
+    code: 'print(0)',
+    expected: "wrong_answer 1/3",
   },
   {
     name: "c++ with a typo",
@@ -48,7 +48,7 @@ const cases: {
   {
     name: "correct c++",
     language: "cpp",
-    code: '#include <iostream>\nint main() { int n; std::cin >> n; std::cout << (n % 2 == 0 ? "Even" : "Odd") << "\\n"; }',
+    code: '#include <iostream>\nint main() { long long n; std::cin >> n; if (n < 0) n = -n; int sum = 0; while (n) { sum += n % 10; n /= 10; } std::cout << sum << "\\n"; }',
     expected: "accepted 3/3",
   },
 ];

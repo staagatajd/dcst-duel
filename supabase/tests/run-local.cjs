@@ -42,8 +42,12 @@ CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE SQL AS 'SELECT nullif(current_s
   const files = [prelude,
     ...fs.readdirSync(path.join(repo, "supabase/migrations")).filter((file) => file.endsWith(".sql")).sort()
       .map((file) => "supabase/migrations/" + file),
-    "supabase/tests/finish_match.sql", "supabase/tests/public_rooms.sql", "supabase/tests/signup_emails.sql"];
+    "supabase/tests/finish_match.sql", "supabase/tests/public_rooms.sql", "supabase/tests/active_problems.sql", "supabase/tests/signup_emails.sql"];
   for (const file of files) {
+    if (path.basename(file) === "20261114030000_retire_even_or_odd.sql") {
+      run("psql", ["-h", "127.0.0.1", "-p", "15439", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1",
+        "-f", path.join(repo, "supabase/tests/retired_problem_fixture.sql")]);
+    }
     run("psql", ["-h", "127.0.0.1", "-p", "15439", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-f", path.resolve(repo, file)]);
     console.log(path.basename(file) + ": passed");
   }
