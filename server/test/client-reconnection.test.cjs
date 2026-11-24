@@ -136,7 +136,8 @@ function renderer(code, component, initialProps, auth = authMock()) {
       if (name === "@/components/match-screen") return { MatchScreen: "MatchScreen" };
       if (name === "@/components/result-screen") return { ResultScreen: "ResultScreen" };
       if (name === "@/components/code-editor") return { CodeEditor: "CodeEditor" };
-      if (name === "@/components/arena-ui") return { ArenaHeader: "ArenaHeader", ArenaPlayersBar: "ArenaPlayersBar", initials: () => "ME" };
+      if (name === "@/components/arena-ui") return { PlayerBadge: "PlayerBadge", initials: () => "ME" };
+      if (name === "./lobby-ui.css") return {};
       if (name === "@/components/ui/sonner") return { Toaster: "Toaster" };
       if (name.startsWith("@/components/ui/")) return new Proxy({}, { get: (_, key) => key });
       throw new Error(`Unexpected test import: ${name}`);
@@ -172,11 +173,13 @@ function find(tree, predicate) {
     for (const child of tree) { const found = find(child, predicate); if (found) return found; }
   } else if (tree && typeof tree === "object") {
     if (predicate(tree)) return tree;
-    return find(tree.props?.children, predicate) ?? find(tree.props?.rightContent, predicate);
+    if (tree.type?.name === "LobbyHeader") return find(tree.type(tree.props), predicate);
+    return find(tree.props?.children, predicate);
   }
 }
 
-const logoutButton = (h) => find(h.render(), (node) => node.props["aria-label"] === "Log out");
+const logoutButton = (h) => find(h.render(), (node) => node.type === "button" &&
+  find(node.props.children, (child) => ["Log out", "Logging out…"].includes(child.props.children)));
 const lobbyProps = { username: "me", wins: 0, losses: 0 };
 
 test("logout/login cycles restore idle state even when Activity preserves the lobby", async () => {

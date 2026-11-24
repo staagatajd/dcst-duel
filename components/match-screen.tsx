@@ -2,18 +2,20 @@
 
 import { useEffect, useState, useRef } from "react";
 import {
-  Timer,
+  SquareTerminal,
   LogOut,
   Code2,
+  Coffee,
+  Braces,
   FileText,
   Terminal,
   FlaskConical,
-  Play,
+  SendHorizontal,
   Loader2,
   AlertCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { pressStart2P } from "@/lib/fonts";
+import { MatchHeader, MatchPlayers } from "@/components/arena-ui";
 import { socket } from "@/lib/socket";
 import { CodeEditor, type LanguageId } from "@/components/code-editor";
 import { remainingMatchMs } from "@/lib/match-clock";
@@ -38,13 +40,6 @@ function formatTime(totalSeconds: number): string {
   const m = Math.floor(s / 60);
   const sec = s % 60;
   return `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
-}
-
-// Return the first 1 or 2 uppercase letters from a name for an avatar.
-function initials(name: string): string {
-  const parts = name.trim().split(/\s+/);
-  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
-  return name.slice(0, 2).toUpperCase();
 }
 
 // ── Lightweight custom markdown renderer ──────────────────────────────────
@@ -89,35 +84,48 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
   return elements;
 }
 
+function ExampleValue({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="duel-example-value">
+      <span>{label}</span>
+      <pre>{value}</pre>
+    </div>
+  );
+}
+
 function MarkdownRenderer({ content }: { content: string }) {
   if (!content) return null;
   const paragraphs = content.trim().split(/\n{2,}/);
 
   return (
-    <div className="space-y-3">
-      {paragraphs.map((p, pIdx) => {
-        const lines = p.split("\n");
-        return (
-          <p key={pIdx} className="text-sm text-foreground leading-relaxed">
-            {lines.map((line, lIdx) => (
-              <span key={lIdx}>
-                {lIdx > 0 && <br />}
-                {renderInlineMarkdown(line)}
-              </span>
-            ))}
-          </p>
-        );
+    <div className="duel-prose">
+      {paragraphs.map((p, i) => {
+        // The problem bank uses standalone section headings and labeled examples.
+        if (/^(Input|Output|Examples?)$/i.test(p.trim())) {
+          return <h3 key={i}>{p.trim()}</h3>;
+        }
+        const example = /^(Input|Output):[ \t]*([\s\S]*)$/i.exec(p);
+        if (example) return <ExampleValue key={i} label={example[1]} value={example[2]} />;
+        return <p key={i}>{renderInlineMarkdown(p)}</p>;
       })}
     </div>
   );
+}
+
+function MatchTab({ active, onClick, children }: {
+  active: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return <button type="button" className="duel-tab" aria-pressed={active} onClick={onClick}>{children}</button>;
 }
 
 // ── Language tab list ─────────────────────────────────────────────────────
 const LANGUAGES = [
   { id: "c" as LanguageId,      label: "C",      Icon: Code2 },
   { id: "cpp" as LanguageId,    label: "C++",    Icon: Code2 },
-  { id: "java" as LanguageId,   label: "Java",   Icon: FileText },
-  { id: "python" as LanguageId, label: "Python", Icon: FlaskConical },
+  { id: "java" as LanguageId,   label: "Java",   Icon: Coffee },
+  { id: "python" as LanguageId, label: "Python", Icon: Braces },
 ] as const;
 
 // Starter templates for each language reading from stdin and printing to stdout.
@@ -209,17 +217,6 @@ type ProblemTab = "problem" | "samples";
 
 // ── Results tab list ──────────────────────────────────────────────────────
 type ResultsTab = "results" | "console";
-
-// ── Diagonal stripe pattern helper for backgrounds ────────────────────────
-const streakBackground = (colorVar: string, opacityPercent: number) => ({
-  backgroundImage: `repeating-linear-gradient(
-    135deg,
-    color-mix(in oklch, var(${colorVar}) ${opacityPercent}%, transparent) 0px,
-    color-mix(in oklch, var(${colorVar}) ${opacityPercent}%, transparent) 1px,
-    transparent 1px,
-    transparent 14px
-  )`,
-});
 
 // ── Props ─────────────────────────────────────────────────────────────────
 interface MatchScreenProps {
@@ -393,91 +390,13 @@ export function MatchScreen({
 
   // ─────────────────────────────────────────────────────────────────────
   return (
-    // Full-page column; fixed viewport height on desktop with internal scrolling,
-    // natural height on mobile browsers.
-    <div className="flex flex-col min-h-[100dvh] lg:h-[100dvh] lg:max-h-[100dvh] lg:overflow-hidden bg-background">
-
-      {/* ════════════════════════════════════════════════════════════════
-          ARENA HEADER — sticky so the clock is always visible on scroll.
-          ════════════════════════════════════════════════════════════════ */}
-      <header
-        className="sticky top-0 z-30 flex items-center justify-between gap-3 px-4 h-14
-                   bg-card border-b border-border shadow-xs shrink-0 relative overflow-hidden"
-        style={streakBackground("--primary", 4)}
-      >
-        {/* Diagonal accent streaks in header */}
-        <div
-          aria-hidden="true"
-          className="hidden sm:block absolute left-48 top-0 bottom-0 w-8 bg-primary/10 skew-x-[-25deg] pointer-events-none"
-        />
-        <div
-          aria-hidden="true"
-          className="hidden sm:block absolute left-60 top-0 bottom-0 w-2 bg-primary/15 skew-x-[-25deg] pointer-events-none"
-        />
-        <div
-          aria-hidden="true"
-          className="hidden sm:block absolute right-52 top-0 bottom-0 w-8 bg-primary/10 skew-x-[-25deg] pointer-events-none"
-        />
-        <div
-          aria-hidden="true"
-          className="hidden sm:block absolute right-64 top-0 bottom-0 w-2 bg-primary/15 skew-x-[-25deg] pointer-events-none"
-        />
-
-        {/* Left — DCST DUEL in all caps + arena label */}
-        <div className="flex items-center gap-2.5 min-w-0 shrink-0 relative z-10">
-          <span
-            className={`${pressStart2P.className} text-[11px] leading-none text-foreground
-                        tracking-wider select-none whitespace-nowrap`}
-          >
-            DCST DUEL
-          </span>
-          <span
-            aria-hidden="true"
-            className="hidden sm:inline-block h-4 w-px bg-border opacity-60"
-          />
-          <span className="hidden sm:inline text-xs text-muted-foreground whitespace-nowrap">
-            1v1 Coding Arena
-          </span>
-        </div>
-
-        {/* Center — countdown with clock icon */}
-        <div className="flex flex-col items-center shrink-0 relative z-10">
-          <div className="flex items-center gap-1.5">
-            <Timer
-              className="size-4 shrink-0"
-              style={{ color: timerColor }}
-              aria-hidden="true"
-            />
-            <span
-              className="font-mono text-2xl font-bold tabular-nums leading-none tracking-tight"
-              style={{ color: timerColor }}
-            >
-              {timesUp ? "Time's up" : formatTime(remainingSec)}
-            </span>
-          </div>
-          {!timesUp && (
-            <span className="text-xs text-muted-foreground leading-none mt-1">
-              Time Left
-            </span>
-          )}
-        </div>
-
-        {/* Right — connection status + leave button */}
-        <div className="flex items-center gap-2 shrink-0 relative z-10">
-          {statusPill}
-          <Button
-            variant="outline"
-            onClick={onLeave}
-            aria-label="Leave match"
-            className="cursor-pointer min-h-[44px] sm:min-h-0"
-          >
-            <LogOut className="size-4 shrink-0" aria-hidden="true" />
-            <span className="hidden sm:inline text-xs font-semibold">
-              Leave Match
-            </span>
-          </Button>
-        </div>
-      </header>
+    <div className="duel duel-live">
+      <MatchHeader>
+        {statusPill}
+        <Button variant="outline" onClick={onLeave} aria-label="Leave match" className="duel-leave">
+          <LogOut aria-hidden="true" /> Leave match
+        </Button>
+      </MatchHeader>
 
       {opponentDisconnectDeadline !== null && (
         <div role="status" aria-live="polite" className="flex items-center gap-2 border-b border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning shrink-0">
@@ -490,331 +409,68 @@ export function MatchScreen({
         </div>
       )}
 
-      {/* ════════════════════════════════════════════════════════════════
-          PLAYERS BAR — slanted panels clustered closely around the center VS
-          ════════════════════════════════════════════════════════════════ */}
-      <div
-        className="relative flex items-center justify-center min-h-[76px] sm:min-h-[82px] px-3 py-2.5
-                   border-b border-border overflow-hidden bg-card/60 shrink-0"
-        style={streakBackground("--primary", 5)}
+      <MatchPlayers
+        myUsername={myUsername}
+        myRating={myRating}
+        myWins={myWins}
+        myLosses={myLosses}
+        opponentUsername={opponentUsername}
+        opponentRating={opponentRating}
       >
-        {/* Background diagonal streaks flanking the player panels */}
-        <div
-          aria-hidden="true"
-          className="hidden md:block absolute left-12 top-0 bottom-0 w-10 bg-primary/10 skew-x-[-25deg] pointer-events-none"
-        />
-        <div
-          aria-hidden="true"
-          className="hidden md:block absolute left-28 top-0 bottom-0 w-3 bg-primary/15 skew-x-[-25deg] pointer-events-none"
-        />
-        <div
-          aria-hidden="true"
-          className="hidden md:block absolute right-12 top-0 bottom-0 w-10 bg-destructive/10 skew-x-[-25deg] pointer-events-none"
-        />
-        <div
-          aria-hidden="true"
-          className="hidden md:block absolute right-28 top-0 bottom-0 w-3 bg-destructive/15 skew-x-[-25deg] pointer-events-none"
-        />
+        <span className="duel-round">Round {matchData.roundNumber}</span>
+        <span className="duel-time-label">Time remaining</span>
+        <strong className="duel-time" style={{ color: timerColor }}>
+          {timesUp ? "Time's up" : formatTime(remainingSec)}
+        </strong>
+      </MatchPlayers>
 
-        {/* Centered battle matchup container */}
-        <div className="relative z-10 flex items-center justify-center w-full max-w-3xl gap-2 sm:gap-4 px-1">
-
-          {/* ── Me (left panel, purple tint, slanted toward VS) ── */}
-          <div
-            className="relative flex-1 min-w-0 max-w-[210px] sm:max-w-[270px] h-16 sm:h-[72px]
-                       flex items-center rounded-l-lg sm:rounded-l-xl border-y border-l border-primary/75
-                       bg-primary/10 overflow-hidden"
-            style={{
-              clipPath: "polygon(0 0, calc(100% - 18px) 0, 100% 100%, 0 100%)",
-            }}
-          >
-            {/* Diagonal streaks inside player panel */}
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 pointer-events-none opacity-25"
-              style={streakBackground("--primary", 16)}
-            />
-
-            {/* Slanted right edge brighter purple border */}
-            <svg
-              className="absolute right-0 top-0 bottom-0 h-full w-[18px] pointer-events-none"
-              viewBox="0 0 18 100"
-              preserveAspectRatio="none"
-              aria-hidden="true"
-            >
-              <line
-                x1="0"
-                y1="0"
-                x2="18"
-                y2="100"
-                stroke="color-mix(in oklch, var(--primary) 85%, white)"
-                strokeWidth="1.5"
-                vectorEffect="non-scaling-stroke"
-              />
-            </svg>
-
-            {/* Content: Avatar + You label + Name + Record */}
-            <div className="relative z-10 flex items-center gap-2 sm:gap-3 pl-2 sm:pl-3.5 pr-5 sm:pr-6 min-w-0">
-              <div
-                className="size-11 sm:size-12 rounded-full flex items-center justify-center
-                           font-mono font-bold text-sm sm:text-base shrink-0 border border-primary/60
-                           text-primary-foreground select-none shadow-xs"
-                style={{
-                  background:
-                    "linear-gradient(135deg, var(--primary), color-mix(in oklch, var(--primary) 65%, black))",
-                }}
-                aria-hidden="true"
-              >
-                {initials(myUsername)}
-              </div>
-
-              <div className="flex flex-col min-w-0 justify-center">
-                <span className="text-[11px] sm:text-xs text-muted-foreground leading-none">
-                  You
-                </span>
-                <span className="font-bold text-xs sm:text-sm text-foreground truncate leading-tight mt-0.5">
-                  {myUsername || "You"}
-                </span>
-                <div className="flex items-center gap-1.5 font-mono text-[11px] sm:text-xs leading-none mt-1">
-                  {myRating !== undefined && (
-                    <>
-                      <span className="text-foreground font-medium">{myRating}</span>
-                      <span className="text-muted-foreground/60">·</span>
-                    </>
-                  )}
-                  <span className="text-success font-medium">{myWins}W</span>
-                  <span className="text-muted-foreground/60">·</span>
-                  <span className="text-destructive font-medium">{myLosses}L</span>
-                </div>
-              </div>
-            </div>
+      <main className="duel-workspace">
+        <section className="duel-panel duel-problem" aria-label="Problem and sample tests">
+          <div className="duel-tabs">
+            <MatchTab active={problemTab === "problem"} onClick={() => setProblemTab("problem")}>
+              <FileText aria-hidden="true" /> Problem
+            </MatchTab>
+            <MatchTab active={problemTab === "samples"} onClick={() => setProblemTab("samples")}>
+              <FlaskConical aria-hidden="true" /> Sample tests
+            </MatchTab>
           </div>
-
-          {/* ── VS Center badge (bigger) ── */}
-          <div className="flex flex-col items-center justify-center shrink-0 px-2 sm:px-3 select-none">
-            <span
-              className={`${pressStart2P.className} text-base sm:text-2xl text-primary drop-shadow-[0_0_6px_color-mix(in_oklch,var(--primary)_40%,transparent)]`}
-            >
-              VS
-            </span>
-          </div>
-
-          {/* ── Opponent (right panel, red tint, slanted toward VS) ── */}
-          <div
-            className="relative flex-1 min-w-0 max-w-[210px] sm:max-w-[270px] h-16 sm:h-[72px]
-                       flex items-center justify-end rounded-r-lg sm:rounded-r-xl border-y border-r border-destructive/75
-                       bg-destructive/10 overflow-hidden"
-            style={{
-              clipPath: "polygon(18px 0, 100% 0, 100% 100%, 0 100%)",
-            }}
-          >
-            {/* Diagonal streaks inside player panel */}
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 pointer-events-none opacity-25"
-              style={streakBackground("--destructive", 16)}
-            />
-
-            {/* Slanted left edge brighter red border */}
-            <svg
-              className="absolute left-0 top-0 bottom-0 h-full w-[18px] pointer-events-none"
-              viewBox="0 0 18 100"
-              preserveAspectRatio="none"
-              aria-hidden="true"
-            >
-              <line
-                x1="18"
-                y1="0"
-                x2="0"
-                y2="100"
-                stroke="color-mix(in oklch, var(--destructive) 85%, white)"
-                strokeWidth="1.5"
-                vectorEffect="non-scaling-stroke"
-              />
-            </svg>
-
-            {/* Content: Opponent label + Name + Avatar */}
-            <div className="relative z-10 flex items-center justify-end gap-2 sm:gap-3 pl-5 sm:pl-6 pr-2 sm:pr-3.5 min-w-0">
-              <div className="flex flex-col items-end min-w-0 justify-center">
-                <span className="text-[11px] sm:text-xs text-muted-foreground leading-none">
-                  Opponent
-                </span>
-                <span className="font-bold text-xs sm:text-sm text-foreground truncate leading-tight mt-0.5">
-                  {opponentUsername || "Opponent"}
-                </span>
-                {opponentRating !== undefined && (
-                  <span aria-label={`Opponent rating ${opponentRating}`} className="font-mono text-xs font-semibold text-warning mt-1">
-                    {opponentRating}
-                  </span>
+          <div className="duel-problem-body app-scrollbar">
+            {problemTab === "problem" && (
+              <>
+                <h2 className="duel-problem-title">{problem.title}</h2>
+                <MarkdownRenderer content={problem.description} />
+              </>
+            )}
+            {problemTab === "samples" && (
+              <div className="flex flex-col gap-5">
+                {problem.samples.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No sample tests available.</p>
+                ) : (
+                  problem.samples.map((sample, i) => (
+                    <section key={i} className="duel-sample">
+                      <h3>Example {i + 1}</h3>
+                      <div className="duel-example-grid">
+                        <ExampleValue label="Input" value={sample.input} />
+                        <ExampleValue label="Expected output" value={sample.expectedOutput} />
+                      </div>
+                    </section>
+                  ))
                 )}
               </div>
-
-              <div
-                className="size-11 sm:size-12 rounded-full flex items-center justify-center
-                           font-mono font-bold text-sm sm:text-base shrink-0 border border-destructive/60
-                           text-foreground select-none shadow-xs"
-                style={{
-                  background:
-                    "linear-gradient(135deg, color-mix(in oklch, var(--destructive) 75%, black), color-mix(in oklch, var(--destructive) 50%, black))",
-                }}
-                aria-hidden="true"
-              >
-                {initials(opponentUsername)}
-              </div>
-            </div>
-          </div>
-
-        </div>
-      </div>
-
-      {/* ════════════════════════════════════════════════════════════════
-          MAIN CONTENT — two equal-height columns on desktop (lg+),
-          vertically stacked on mobile.
-          ════════════════════════════════════════════════════════════════ */}
-      <main className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 p-3 min-w-0 lg:overflow-hidden">
-
-        {/* ── LEFT COLUMN: problem card ─────────────────────────────── */}
-        <section className="flex flex-col lg:w-[45%] xl:w-[42%] min-w-0 min-h-0 lg:h-full">
-          <div
-            className="flex flex-col h-full rounded-xl border border-border bg-card
-                       shadow-xs overflow-hidden"
-          >
-            {/* Tab bar */}
-            <div className="shrink-0 flex border-b border-border">
-              {(
-                [
-                  { id: "problem" as ProblemTab, label: "Problem", Icon: FileText },
-                  { id: "samples" as ProblemTab, label: "Sample Tests", Icon: FlaskConical },
-                ] as const
-              ).map(({ id, label, Icon }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setProblemTab(id)}
-                  className={[
-                    "relative flex items-center gap-2 px-4 min-h-[44px] font-mono text-xs",
-                    "font-medium transition-colors focus:outline-none focus-visible:ring-2",
-                    "focus-visible:ring-ring cursor-pointer select-none",
-                    problemTab === id
-                      ? "text-foreground font-semibold"
-                      : "text-muted-foreground hover:text-foreground/80",
-                  ].join(" ")}
-                >
-                  <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                  {label}
-                  {/* Active underline indicator */}
-                  {problemTab === id && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-primary"
-                    />
-                  )}
-                </button>
-              ))}
-            </div>
-
-            {/* Tab content — scrollable inside the card */}
-            <div className="flex-1 min-h-0 overflow-y-auto p-5">
-
-              {/* Problem tab with markdown renderer */}
-              {problemTab === "problem" && (
-                <div className="flex flex-col gap-3">
-                  <h2 className="font-semibold text-xl text-foreground leading-snug">
-                    {problem.title}
-                  </h2>
-                  <MarkdownRenderer content={problem.description} />
-                </div>
-              )}
-
-              {/* Sample tests tab with Example 1 header bars */}
-              {problemTab === "samples" && (
-                <div className="flex flex-col gap-4">
-                  {problem.samples.length === 0 ? (
-                    <p className="text-sm text-muted-foreground">
-                      No sample tests available.
-                    </p>
-                  ) : (
-                    problem.samples.map((sample, i) => (
-                      <div
-                        key={i}
-                        className="flex flex-col rounded-lg border border-border bg-card/60 overflow-hidden shadow-xs"
-                      >
-                        {/* Header bar: "Example 1" */}
-                        <div className="flex items-center gap-2 px-3.5 py-2 bg-muted/50 border-b border-border">
-                          <span className="size-2 rounded-full bg-primary" aria-hidden="true" />
-                          <span className="font-mono text-xs font-semibold text-foreground">
-                            Example {i + 1}
-                          </span>
-                        </div>
-
-                        {/* Input & Output */}
-                        <div className="p-3.5 flex flex-col gap-3">
-                          <div className="flex flex-col gap-1">
-                            <span className="font-mono text-xs text-muted-foreground font-medium">
-                              Input
-                            </span>
-                            <pre className="font-mono text-xs bg-muted/60 rounded-md p-2.5 overflow-x-auto text-foreground border border-border/40 whitespace-pre">
-                              {sample.input}
-                            </pre>
-                          </div>
-                          <div className="flex flex-col gap-1">
-                            <span className="font-mono text-xs text-muted-foreground font-medium">
-                              Expected Output
-                            </span>
-                            <pre className="font-mono text-xs bg-muted/60 rounded-md p-2.5 overflow-x-auto text-foreground border border-border/40 whitespace-pre">
-                              {sample.expectedOutput}
-                            </pre>
-                          </div>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              )}
-            </div>
+            )}
           </div>
         </section>
 
-        {/* ── RIGHT COLUMN: editor + results (ends at equal bottom line) ── */}
-        <section className="flex flex-col gap-3 flex-1 min-w-0 min-h-0 lg:h-full">
-
-          {/* ── Editor card (takes most of the height) ── */}
-          <div
-            className="flex flex-col lg:flex-[3] min-h-0 rounded-xl border border-border bg-card
-                       shadow-xs overflow-hidden"
-          >
-            {/* Language tab bar + Submit button */}
-            <div className="shrink-0 flex items-center border-b border-border">
-              {/* Language tabs */}
-              <div className="flex overflow-x-auto min-w-0 flex-1 scrollbar-none">
-                {LANGUAGES.map(({ id, label, Icon }) => {
-                  const isActive = id === selectedLanguage;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setSelectedLanguage(id)}
-                      className={[
-                        "relative flex items-center gap-1.5 px-3.5 min-h-[44px] font-mono text-xs font-medium whitespace-nowrap cursor-pointer select-none transition-colors",
-                        isActive
-                          ? "text-foreground font-semibold bg-muted/40"
-                          : "text-muted-foreground hover:text-foreground/80",
-                      ].join(" ")}
-                    >
-                      <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                      {label}
-                      {/* Active indicator */}
-                      {isActive && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute inset-x-2 bottom-0 h-[2px] rounded-full bg-primary"
-                        />
-                      )}
-                    </button>
-                  );
-                })}
+        <section className="duel-coding app-scrollbar" aria-label="Solution and submissions">
+          <div className="duel-panel duel-editor">
+            <div className="duel-toolbar">
+              <div className="duel-languages">
+                {LANGUAGES.map(({ id, label, Icon }) => (
+                  <MatchTab key={id} active={id === selectedLanguage} onClick={() => setSelectedLanguage(id)}>
+                    <Icon aria-hidden="true" /> {label}
+                  </MatchTab>
+                ))}
               </div>
-
               {/* Character counter (shown only when >= 90% of limit) */}
               {currentCode.length >= 18000 && (
                 <div className="px-2 shrink-0">
@@ -832,25 +488,8 @@ export function MatchScreen({
                 </div>
               )}
 
-              {/* Vertical divider */}
-              <span
-                aria-hidden="true"
-                className="h-5 w-px bg-border opacity-60 mx-1 shrink-0"
-              />
-
-              {/* Submit button */}
-              <div className="px-2.5 shrink-0">
-                <Button
-                  type="button"
-                  disabled={isSubmitDisabled}
-                  onClick={handleSubmit}
-                  className={[
-                    "h-8 px-3.5 gap-1.5 font-semibold text-xs bg-primary text-primary-foreground shadow-xs shrink-0 transition-opacity",
-                    isSubmitDisabled
-                      ? "opacity-50 cursor-not-allowed"
-                      : "cursor-pointer hover:bg-primary/90",
-                  ].join(" ")}
-                >
+              <div className="duel-submit-wrap">
+                <Button type="button" disabled={isSubmitDisabled} onClick={handleSubmit} className="duel-submit">
                   {isSubmitting ? (
                     <>
                       <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
@@ -858,7 +497,7 @@ export function MatchScreen({
                     </>
                   ) : (
                     <>
-                      <Play className="size-3.5 shrink-0 fill-current" aria-hidden="true" />
+                      <SendHorizontal className="size-4 shrink-0" aria-hidden="true" />
                       <span>Submit</span>
                     </>
                   )}
@@ -867,7 +506,7 @@ export function MatchScreen({
             </div>
 
             {/* Real CodeMirror Editor */}
-            <div className="flex-1 min-h-[250px] lg:min-h-0 overflow-hidden bg-background relative flex">
+            <div className="duel-editor-body">
               <CodeEditor
                 language={selectedLanguage}
                 value={currentCode}
@@ -878,42 +517,14 @@ export function MatchScreen({
             </div>
           </div>
 
-          {/* ── Results card (takes the rest) ── */}
-          <div
-            className="flex flex-col lg:flex-1 min-h-0 rounded-xl border border-border bg-card
-                       shadow-xs overflow-hidden"
-          >
-            {/* Results tab bar */}
-            <div className="shrink-0 flex border-b border-border">
-              {(
-                [
-                  { id: "results" as ResultsTab, label: "Results", Icon: FlaskConical },
-                  { id: "console" as ResultsTab, label: "Console", Icon: Terminal },
-                ] as const
-              ).map(({ id, label, Icon }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setResultsTab(id)}
-                  className={[
-                    "relative flex items-center gap-2 px-4 min-h-[44px] font-mono text-xs",
-                    "font-medium transition-colors focus:outline-none focus-visible:ring-2",
-                    "focus-visible:ring-ring cursor-pointer select-none",
-                    resultsTab === id
-                      ? "text-foreground font-semibold"
-                      : "text-muted-foreground hover:text-foreground/80",
-                  ].join(" ")}
-                >
-                  <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                  {label}
-                  {resultsTab === id && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-primary"
-                    />
-                  )}
-                </button>
-              ))}
+          <div className="duel-panel duel-results">
+            <div className="duel-tabs">
+              <MatchTab active={resultsTab === "results"} onClick={() => setResultsTab("results")}>
+                <SquareTerminal aria-hidden="true" /> Results
+              </MatchTab>
+              <MatchTab active={resultsTab === "console"} onClick={() => setResultsTab("console")}>
+                <Terminal aria-hidden="true" /> Console
+              </MatchTab>
             </div>
 
             {/* Results Tab Content */}
@@ -930,7 +541,7 @@ export function MatchScreen({
                 {/* Latest Submission Result */}
                 {latestResult ? (
                   <div className="flex flex-col gap-3">
-                    <div className="flex items-center justify-between pb-2 border-b border-border/60">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/60">
                       <div className="flex items-center gap-2">
                         {latestResult.status.toLowerCase() === "accepted" ? (
                           <span className="font-bold text-base text-success">
@@ -1000,10 +611,12 @@ export function MatchScreen({
                     )}
                   </div>
                 ) : !serverTimeoutError ? (
-                  <div className="flex-1 min-h-[80px] flex items-center justify-center">
-                    <p className="text-sm text-muted-foreground text-center">
-                      Submit your code to see results here.
-                    </p>
+                  <div className="duel-empty">
+                    <SquareTerminal aria-hidden="true" />
+                    <div>
+                      <strong>Ready when you are</strong>
+                      <p>Submit your solution to see the test results.</p>
+                    </div>
                   </div>
                 ) : null}
               </div>
