@@ -98,7 +98,7 @@ function LobbyHeader({ logoutLoading, onLogout }: {
       </div>
       <div className="lobby-header-actions">
         <Link href="/leaderboard" className="lobby-action lobby-outline">
-          <Trophy aria-hidden="true" />
+          <Trophy className="lobby-leaderboard-trophy" aria-hidden="true" />
           Leaderboard
         </Link>
         <button type="button" className="lobby-action" onClick={onLogout} disabled={logoutLoading}>
@@ -820,22 +820,26 @@ export function LobbyUI({ username, wins, losses, rating }: LobbyUIProps) {
                       <p role="status" className="home-list-state"><Loader2 className="size-4 motion-safe:animate-spin" aria-hidden="true" />Loading public rooms…</p>
                     ) : publicRooms.length === 0 ? (
                       <p role="status" className="home-list-state">No public rooms yet. Create one to invite a challenger.</p>
-                    ) : publicRooms.map((room) => (
-                      <div key={room.roomCode} className="home-room-row">
-                        <div>
-                          <strong>{room.roomCode}</strong>
-                          <p>{room.hostUsername}</p>
-                          <small>{room.mode} · {room.playerCount}/2 players</small>
-                        </div>
-                        <Button aria-label={`Join room ${room.roomCode}`} disabled={pendingRoom !== null} onClick={() => {
-                          setRoomError(null);
-                          setPendingRoom(room.roomCode);
-                          socket.emit("join-public-room", { roomCode: room.roomCode });
-                        }} className="home-primary">
-                          {pendingRoom === room.roomCode ? <><Loader2 className="size-4 motion-safe:animate-spin" aria-hidden="true" />Joining…</> : "Join"}
-                        </Button>
+                    ) : (
+                      <div className="home-room-strip" role="group" aria-label="Available public rooms" tabIndex={0}>
+                        {publicRooms.map((room) => (
+                          <div key={room.roomCode} className="home-room-row">
+                            <div>
+                              <strong>{room.roomCode}</strong>
+                              <p title={room.hostUsername}>{room.hostUsername}</p>
+                              <small>{room.mode} · {room.playerCount}/2 players</small>
+                            </div>
+                            <Button aria-label={`Join room ${room.roomCode}`} disabled={pendingRoom !== null} onClick={() => {
+                              setRoomError(null);
+                              setPendingRoom(room.roomCode);
+                              socket.emit("join-public-room", { roomCode: room.roomCode });
+                            }} className="home-primary">
+                              {pendingRoom === room.roomCode ? <><Loader2 className="size-4 motion-safe:animate-spin" aria-hidden="true" />Joining…</> : "Join"}
+                            </Button>
+                          </div>
+                        ))}
                       </div>
-                    ))}
+                    )}
                     {roomError && <p role="alert" className="home-error">{roomError}</p>}
                   </div>
                 </section>

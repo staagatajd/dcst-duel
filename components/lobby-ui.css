@@ -89,6 +89,10 @@
   height: 1.2em;
 }
 
+.lobby-action .lobby-leaderboard-trophy {
+  color: #ffca50;
+}
+
 .lobby-action:hover:not(:disabled) {
   background: #242f3b;
 }
@@ -655,7 +659,7 @@
 .home-lobby .home-primary:hover:not(:disabled) { background: #80efb6; }
 .home-lobby .home-primary:active:not(:disabled) { background: #4ed492; }
 .home-lobby .home-primary:disabled { opacity: .55; cursor: default; }
-.home-lobby :is(button, a, input):focus-visible {
+.home-lobby :is(button, a, input, .home-room-strip):focus-visible {
   outline: 2px solid var(--home-mint);
   outline-offset: 3px;
 }
@@ -690,18 +694,37 @@
   text-align: center;
 }
 
+.home-room-strip {
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+  /* Reserve the scrollbar space even before the cards overflow. */
+  overflow-x: scroll;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+
 .home-room-row {
   display: flex;
+  flex: 0 0 min(18rem, 100%);
+  min-width: 0;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
   padding: 14px;
   border: 1px solid var(--home-control);
   border-radius: 9px;
-  overflow-wrap: anywhere;
+}
+.home-room-row > div { min-width: 0; }
+.home-room-row :is(p, small) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .home-room-row strong { color: var(--home-mint); font-family: var(--home-mono); }
-.home-room-row .home-primary { padding-inline: 20px; }
+.home-room-row .home-primary { padding-inline: 12px; }
 
 .home-sidebar .home-card { padding-inline: clamp(16px, 1.48vw, 25px); }
 .home-sidebar h2 { gap: 14px; border-bottom: 1px solid var(--home-border); }

@@ -3,6 +3,9 @@
 import React from "react";
 import { Hexagon } from "lucide-react";
 import { pressStart2P } from "@/lib/fonts";
+import { initials } from "@/lib/player";
+
+export { initials } from "@/lib/player";
 
 /**
  * Diagonal stripe pattern helper for backgrounds.
@@ -17,16 +20,6 @@ export const streakBackground = (colorVar: string, opacityPercent: number) => ({
     transparent 14px
   )`,
 });
-
-/**
- * Return the first 1 or 2 uppercase letters from a name for an avatar.
- * Directly copied from match-screen.tsx.
- */
-export function initials(name: string): string {
-  const parts = name.trim().split(/\s+/);
-  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
-  return name.slice(0, 2).toUpperCase();
-}
 
 // Match and verdict views share the same scoreboard; waiting rooms keep their own layout.
 export function MatchHeader({ children }: { children: React.ReactNode }) {
