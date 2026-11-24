@@ -14,24 +14,8 @@ import { createClient } from "@/lib/supabase/client";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { pressStart2P } from "@/lib/fonts";
-
-// ---------------------------------------------------------------------------
-// Small helper: left-side input adornment (icon + thin vertical divider)
-// ---------------------------------------------------------------------------
-function InputAdornment({ children }: { children: React.ReactNode }) {
-  return (
-    <span className="pointer-events-none absolute left-0 inset-y-0 flex items-center pl-3 pr-0">
-      <span className="text-muted-foreground [&_svg]:size-[15px]">
-        {children}
-      </span>
-      {/* thin vertical divider */}
-      <span
-        aria-hidden="true"
-        className="ml-2.5 inline-block h-4 w-px bg-border opacity-60"
-      />
-    </span>
-  );
-}
+import { DuelArtwork } from "./duel-artwork";
+import "./auth.css";
 
 // ---------------------------------------------------------------------------
 // IconInput — input with left icon + optional right toggle
@@ -41,10 +25,11 @@ interface IconInputProps extends React.ComponentProps<"input"> {
   rightSlot?: React.ReactNode;
 }
 
-function IconInput({ icon, rightSlot, className, ...props }: IconInputProps) {
+function IconInput({ icon: _icon, rightSlot, className, ...props }: IconInputProps) {
+  void _icon;
   return (
     <div className="relative">
-      <InputAdornment>{icon}</InputAdornment>
+      {/* Input icons are omitted to match the open form design. */}
       <Input
         /* push text past icon + divider (~44 px) */
         className={[
@@ -280,25 +265,14 @@ export function AuthCard() {
 
   return (
     /* ── outer wrapper: title + card stacked ───────────────────────────── */
-    <div className="flex flex-col items-center gap-6 w-full max-w-sm sm:max-w-md px-4">
+    <main className="auth-page"><div className="auth-layout"><section className="auth-hero" aria-labelledby="arena-title"><p className={`auth-kicker ${pressStart2P.className}`}>THE ARENA AWAITS</p><h1 id="arena-title" className={pressStart2P.className}>READY TO<br />DUEL?</h1><p className="auth-tagline">Code fast. Think sharp. Claim victory.</p><DuelArtwork /></section><div className="auth-form">
 
-      {/* ── DCST DUEL title — outside the card ────────────────────────── */}
-      <div className="text-center select-none">
-        <h1
-          className={`${pressStart2P.className} uppercase tracking-tight text-xl sm:text-2xl leading-snug text-foreground`}
-        >
-          DCST Duel
-        </h1>
-        <p className="mt-2 font-mono font-normal text-xs sm:text-sm leading-relaxed text-muted-foreground whitespace-nowrap">
-          Enter the arena. Prove your code in 1v1&nbsp;combat.
-        </p>
-      </div>
-
+      <h2 className={`auth-heading ${pressStart2P.className}`}>{isLogin ? "Welcome back" : "Join the arena"}</h2><p className="auth-intro">{isLogin ? "Log in to enter the arena." : "Create an account to enter the arena."}</p>
       {/* ── main card ─────────────────────────────────────────────────── */}
-      <div className="w-full rounded-xl border border-border bg-card shadow-lg overflow-hidden">
+      <div className="auth-content">
 
         {/* ── tab bar ───────────────────────────────────────────────── */}
-        <div className="flex border-b border-border">
+        <div className="auth-tabs">
           {(["login", "signup"] as const).map((t) => {
             const active = tab === t;
             return (
@@ -307,41 +281,17 @@ export function AuthCard() {
                 type="button"
                 onClick={() => handleTabChange(t)}
                 disabled={loading}
-                className={[
-                  "relative flex-1 py-3.5 font-mono text-sm font-medium transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer",
-                  active
-                    ? "text-foreground"
-                    : "text-muted-foreground hover:text-foreground/80",
-                ].join(" ")}
+                className={active ? "active" : ""}
               >
                 {t === "login" ? "Log in" : "Sign up"}
 
-                {/* thin underline on active tab */}
-                {active && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute inset-x-6 bottom-0 h-[2px] rounded-full bg-primary"
-                  />
-                )}
-
-                {/* ONE soft glow — only on the active tab */}
-                {active && (
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 rounded-none"
-                    style={{
-                      background:
-                        "radial-gradient(ellipse 80% 60% at 50% 100%, color-mix(in oklch, var(--primary) 12%, transparent), transparent)",
-                    }}
-                  />
-                )}
               </button>
             );
           })}
         </div>
 
         {/* ── form inset panel ──────────────────────────────────────── */}
-        <div className="bg-muted/30 px-5 py-6 sm:px-7 sm:py-7 space-y-4">
+        <div className="auth-panel">
 
           {/* Error banner */}
           {errorMessage && (
@@ -488,7 +438,7 @@ export function AuthCard() {
         </div>
 
         {/* ── footer strip ──────────────────────────────────────────── */}
-        <div className="border-t border-border px-5 py-3.5 sm:px-7 flex items-center justify-center">
+        <div className="auth-footer">
           <p className="font-mono text-xs text-muted-foreground text-center">
             {isLogin ? (
               <>
@@ -518,7 +468,7 @@ export function AuthCard() {
           </p>
         </div>
       </div>
-    </div>
+    </div></div></main>
   );
 }
 
@@ -548,10 +498,7 @@ function SubmitButton({
         "disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
       ].join(" ")}
-      style={{
-        background:
-          "linear-gradient(135deg, color-mix(in oklch, var(--primary) 80%, transparent) 0%, color-mix(in oklch, var(--primary) 60%, transparent) 100%)",
-      }}
+
     >
       <span>{loading ? loadingLabel : label}</span>
       {!loading && <ChevronRight className="size-4" aria-hidden="true" />}
