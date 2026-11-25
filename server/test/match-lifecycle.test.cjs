@@ -17,7 +17,7 @@ const { handleSubmitCode } = require("../src/submit.ts");
 const { MATCH_TIME_LIMIT_SECONDS, handleRematch, handleStartMatch } = require("../src/match.ts");
 const { captureMatchDeadline, remainingMatchMs } = require("../../lib/match-clock.ts");
 
-let room, io, host, guest, events, retries, rpcCalls, query, rpc;
+let room, io, host, guest, events, retries, rpcCalls, query, rpc, earlyCancellation;
 const originalSetTimeout = global.setTimeout;
 const originalClearTimeout = global.clearTimeout;
 const originalError = console.error;
@@ -43,6 +43,7 @@ beforeEach(() => {
   events = [];
   retries = [];
   rpcCalls = [];
+  earlyCancellation = true;
   clearedTimers = new Set();
   global.fetch = async (url) => {
     assert.ok(String(url).startsWith("http://127.0.0.1:1/submissions?"));
@@ -96,6 +97,7 @@ beforeEach(() => {
   };
   rpc = async (args) => ({ data: storedResult(args), error: null });
   supabaseAdmin.rpc = async (name, args) => {
+    if (name === "claim_early_duel_cancel") return { data: earlyCancellation, error: null };
     if (name === "lock_match_verdicts") {
       return query("submissions", { operation: "select", match_id: args.p_match_id });
     }
@@ -192,6 +194,24 @@ test("early cancellation uses leave time even if the database returns after 60 s
     assert.equal(rpcCalls[1].p_end_reason, "cancelled");
     assert.equal(rpcCalls[1].p_rated, false);
   } finally { Date.now = now; }
+});
+
+test("an early quit after using the allowance is an unrated forfeit without a winner verdict", async () => {
+  earlyCancellation = false;
+  await handleLeaveRoom(io, guest);
+  assert.equal(rpcCalls[0].p_end_reason, "forfeit");
+  assert.equal(rpcCalls[0].p_winner_id, "host");
+  assert.equal(rpcCalls[0].p_rated, false);
+});
+
+test("a forfeit can be rated when the winner submitted judged code", async () => {
+  room.endsAt = Date.now() + (MATCH_TIME_LIMIT_SECONDS - 70) * 1000;
+  const normalQuery = query;
+  query = async (table, request) => table === "submissions"
+    ? { data: [{ player_id: "host", status: "compile_error", passed_tests: 0, total_tests: 5 }], error: null }
+    : normalQuery(table, request);
+  await handleLeaveRoom(io, guest);
+  assert.equal(rpcCalls[0].p_rated, true);
 });
 
 test("lost RPC response recovers the saved result and still notifies players", async () => {
@@ -568,7 +588,7 @@ for (const startAge of [10, 70]) {
       await timer();
       assert.equal(rpcCalls.length, 1);
       assert.equal(rpcCalls[0].p_end_reason, startAge < 15 ? "cancelled" : "forfeit");
-      assert.equal(rpcCalls[0].p_rated, startAge >= 15);
+      assert.equal(rpcCalls[0].p_rated, false);
       assert.equal(rpcCalls[0].p_winner_id, startAge < 15 ? null : "host");
       assert.equal(room.status, "waiting");
       assert.equal(room.players.length, 1);

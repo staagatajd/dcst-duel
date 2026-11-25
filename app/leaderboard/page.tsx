@@ -11,12 +11,14 @@ import "./leaderboard.css";
 export const instant = false;
 
 interface ProfileRecord {
-  id: string;
   username: string;
   rating: number;
   wins: number;
   losses: number;
-  rated_matches: number;
+  placement_matches: number;
+  placement_opponents: number;
+  is_current: boolean;
+  rank: number | null;
 }
 
 const number = new Intl.NumberFormat("en-US");
@@ -48,16 +50,13 @@ export default async function LeaderboardPage() {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) redirect("/");
 
-  const [myResult, rankedResult] = await Promise.all([
-    supabase.from("profiles").select("username, rating, rated_matches").eq("id", user.id).single(),
-    supabase.from("profiles").select("id, username, rating, wins, losses, rated_matches")
-      .gte("rated_matches", 3).order("rating", { ascending: false })
-      .order("wins", { ascending: false }).order("id", { ascending: true }).limit(50),
-  ]);
-  const profiles: ProfileRecord[] = rankedResult.data ?? [];
-  const me = myResult.data;
-  const isListed = profiles.some((profile) => profile.id === user.id);
-  const matchesNeeded = Math.max(0, 3 - (me?.rated_matches ?? 0));
+  const rankedResult = await supabase.rpc("duel_leaderboard");
+  const rows: ProfileRecord[] = rankedResult.data ?? [];
+  const profiles = rows.filter((profile) => profile.rank !== null);
+  const me = rows.find((profile) => profile.is_current);
+  const isListed = me?.rank != null;
+  const matchesNeeded = Math.max(0, 3 - (me?.placement_matches ?? 0));
+  const opponentsNeeded = Math.max(0, 2 - (me?.placement_opponents ?? 0));
   const leader = profiles[0];
 
   return <div className="duel leaderboard-page">
@@ -65,28 +64,28 @@ export default async function LeaderboardPage() {
     <main className="leaderboard-content">
       <div className="leaderboard-heading">
         <div className="leaderboard-title"><PixelTrophy /><h1 className={pressStart2P.className}>LEADERBOARD</h1></div>
-        <p>Top players · 3 rated matches to qualify</p>
+        <p>Qualify with 3 rated matches against at least 2 opponents. Up to 2 matches per opponent count.</p>
       </div>
 
       {rankedResult.error ? <div className="leaderboard-state" role="alert"><h2>Leaderboard unavailable</h2><p>Could not load the rankings. Please try again.</p><Link href="/leaderboard">Try again</Link></div> : <>
-        {leader ? <section className={`leaderboard-feature${leader.id === user.id ? " is-current" : ""}`} aria-label="First place">
+        {leader ? <section className={`leaderboard-feature${leader.is_current ? " is-current" : ""}`} aria-label="First place">
           <RankGraphic />
-          <div className="leaderboard-feature-player"><Avatar name={leader.username} /><strong>{leader.username}</strong>{leader.id === user.id && <span className="leaderboard-you">YOU</span>}</div>
+          <div className="leaderboard-feature-player"><Avatar name={leader.username} /><strong>{leader.username}</strong>{leader.is_current && <span className="leaderboard-you">YOU</span>}</div>
           <div className="leaderboard-feature-stats">
             <strong className="leaderboard-feature-rating" aria-label={`Rating ${number.format(leader.rating)}`}>{number.format(leader.rating)}</strong>
             <div className="leaderboard-feature-record"><span>{number.format(leader.wins)} wins</span><span>{number.format(leader.losses)} losses</span></div>
           </div>
           <span className="leaderboard-top-label">TOP PLAYER</span>
-        </section> : <div className="leaderboard-state"><h2>No ranked players yet</h2><p>Complete 3 rated matches to claim the first spot.</p></div>}
+        </section> : <div className="leaderboard-state"><h2>No ranked players yet</h2></div>}
 
         {profiles.length > 1 && <table className="leaderboard-table">
           <thead><tr><th scope="col">#</th><th scope="col">PLAYER</th><th scope="col">RATING</th><th scope="col">WINS</th><th scope="col">LOSSES</th></tr></thead>
-          <tbody>{profiles.slice(1).map((profile, index) => <tr key={profile.id} className={profile.id === user.id ? "is-current" : undefined}>
-            <td data-label="Rank">{index + 2}</td><td data-label="Player"><div className="leaderboard-player"><Avatar name={profile.username} /><span>{profile.username}</span>{profile.id === user.id && <span className="leaderboard-you">YOU</span>}</div></td>
+          <tbody>{profiles.slice(1).map((profile) => <tr key={profile.username} className={profile.is_current ? "is-current" : undefined}>
+            <td data-label="Rank">{profile.rank}</td><td data-label="Player"><div className="leaderboard-player"><Avatar name={profile.username} /><span>{profile.username}</span>{profile.is_current && <span className="leaderboard-you">YOU</span>}</div></td>
             <td data-label="Rating">{number.format(profile.rating)}</td><td data-label="Wins">{number.format(profile.wins)}</td><td data-label="Losses">{number.format(profile.losses)}</td>
           </tr>)}</tbody>
         </table>}
-        {!isListed && me && <section className="leaderboard-personal"><div><strong>{me.username} <span className="leaderboard-you">YOU</span></strong><p>{matchesNeeded > 0 ? `Play ${matchesNeeded} more rated ${matchesNeeded === 1 ? "match" : "matches"} to enter the leaderboard` : "Play more rated matches to climb into the top 50"}</p></div><div className="leaderboard-personal-rating"><span>Your rating</span><strong>{number.format(me.rating)}</strong></div><Link href="/lobby">Duel Now</Link></section>}
+        {!isListed && me && <section className="leaderboard-personal"><div><strong>{me.username} <span className="leaderboard-you">YOU</span></strong><p>{opponentsNeeded > 0 ? `Play rated matches against ${opponentsNeeded} more ${opponentsNeeded === 1 ? "opponent" : "opponents"} to qualify` : matchesNeeded > 0 ? `Play ${matchesNeeded} more qualifying rated ${matchesNeeded === 1 ? "match" : "matches"}` : "Play more rated matches to climb into the top 50"}</p></div><div className="leaderboard-personal-rating"><span>Your rating</span><strong>{number.format(me.rating)}</strong></div><Link href="/lobby">Duel Now</Link></section>}
       </>}
     </main>
   </div>;

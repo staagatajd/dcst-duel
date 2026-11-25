@@ -191,12 +191,22 @@ export async function endMatch(
         p_end_reason = "cancelled";
         p_rated = false;
       } else if (how.type === "forfeit") {
-        // Player left: if under 60 seconds have elapsed since start, cancel match
+        // Allow one unrated early cancellation per player in a rolling day.
         const endsAt = room.endsAt ?? Date.now();
         const startedAt = endsAt - MATCH_TIME_LIMIT_SECONDS * 1000;
         const elapsedMs = requestedAt - startedAt;
 
+        let canCancel = false;
         if (elapsedMs < 60 * 1000) {
+          const { data, error } = await supabaseAdmin.rpc("claim_early_duel_cancel", {
+            p_match_id: matchId,
+            p_player_id: how.leaverUserId,
+            p_requested_at: new Date(requestedAt).toISOString(),
+          });
+          if (error) throw new Error(error.message);
+          canCancel = data === true;
+        }
+        if (canCancel) {
           p_winner_id = null;
           p_is_draw = true;
           p_end_reason = "cancelled";
@@ -206,7 +216,8 @@ export async function endMatch(
           p_winner_id = otherPlayer ? otherPlayer.userId : null;
           p_is_draw = false;
           p_end_reason = "forfeit";
-          p_rated = true;
+          p_rated = p_winner_id !== null && (submissions ?? []).some(
+            (submission: { player_id: string }) => submission.player_id === p_winner_id);
         }
       }
 
