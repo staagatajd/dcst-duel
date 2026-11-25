@@ -23,6 +23,7 @@ const originalClearTimeout = global.clearTimeout;
 const originalError = console.error;
 const originalFetch = global.fetch;
 let clearedTimers;
+const submission = { roundId: "match", roundNumber: 1, language: "python", code: "pass" };
 
 function storedResult(args) {
   return {
@@ -66,11 +67,11 @@ beforeEach(() => {
   room = {
     roomCode: "ABCDEF", hostUserId: "host", status: "playing",
     players: [host, guest].map((s) => ({ userId: s.id, username: s.id, socketId: s.id })),
-    matchId: "match", problemId: "problem",
+    matchId: "match", problemId: "problem", roundNumber: 1,
     endsAt: Date.now() + (MATCH_TIME_LIMIT_SECONDS - 5) * 1000,
   };
   room.matchStarting = {
-    roomCode: room.roomCode, roundNumber: 1, endsAt: room.endsAt,
+    roomCode: room.roomCode, roundId: room.matchId, roundNumber: 1, endsAt: room.endsAt,
     problem: { title: "Test problem", description: "Test", samples: [{ input: "1", expectedOutput: "1" }] },
   };
   rooms.set(room.roomCode, room);
@@ -249,7 +250,7 @@ test("an old submission cannot end a rematch while its database save is pending"
     }
     return normalQuery(table, request);
   };
-  await handleSubmitCode(io, host, { language: "python", code: "pass" });
+  await handleSubmitCode(io, host, submission);
   assert.equal(rpcCalls.length, 0);
   assert.equal(events.some((e) => e.event === "submission-result"), false);
   assert.equal(room.matchId, "rematch");
@@ -265,7 +266,7 @@ test("a failed submission save cannot award a win", async () => {
     }
     return normalQuery(table, request);
   };
-  await handleSubmitCode(io, guest, { language: "python", code: "pass" });
+  await handleSubmitCode(io, guest, submission);
   assert.equal(saved, true);
   assert.equal(rpcCalls.length, 0);
   assert.equal(events.some((e) => e.event === "submission-result"), false);
@@ -287,9 +288,9 @@ test("timeout waits for returned verdicts and keeps the first accepted winner", 
   };
   try {
     Date.now = () => base;
-    const first = handleSubmitCode(io, host, { language: "python", code: "pass" });
+    const first = handleSubmitCode(io, host, submission);
     await flush();
-    const second = handleSubmitCode(io, guest, { language: "python", code: "pass" });
+    const second = handleSubmitCode(io, guest, submission);
     await flush();
     const ending = endMatch(io, room, { type: "time_up" });
     assert.equal(rpcCalls.length, 0);
@@ -307,6 +308,18 @@ test("a player cannot join a room with a match pending completion", () => {
   handleJoinRoom(io, newcomer, { roomCode: room.roomCode });
   assert.equal(room.players.length, 1);
   assert.equal(room.status, "playing");
+});
+
+test("a submission needs the active match ID and round number", async () => {
+  const originalQuery = query;
+  query = () => { assert.fail("stale submissions must not query the database"); };
+  try {
+    await handleSubmitCode(io, host, { ...submission, roundId: "previous-match" });
+    await handleSubmitCode(io, host, { ...submission, roundNumber: 2 });
+    assert.deepEqual(events.map((event) => event.data), [
+      "This submission belongs to a different round.", "This submission belongs to a different round.",
+    ]);
+  } finally { query = originalQuery; }
 });
 
 test("the host cannot bypass rematch consent with start-match", async () => {

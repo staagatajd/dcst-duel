@@ -236,6 +236,7 @@ export async function handleStartMatch(
     delete room.rematchReady;
     room.matchStarting = {
       roomCode: room.roomCode,
+      roundId: room.matchId,
       roundNumber: room.roundNumber,
       problem,
       endsAt,

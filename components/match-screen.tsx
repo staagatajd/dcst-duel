@@ -23,6 +23,7 @@ import { remainingMatchMs } from "@/lib/match-clock";
 // Shape of what the server sends in "match-starting".
 export interface MatchData {
   roomCode: string;
+  roundId: string;
   roundNumber: number;
   problem: {
     title: string;
@@ -320,6 +321,8 @@ export function MatchScreen({
     setServerTimeoutError(null);
 
     socket.emit("submit-code", {
+      roundId: matchData.roundId,
+      roundNumber: matchData.roundNumber,
       language: selectedLanguage,
       code: currentCode,
     });

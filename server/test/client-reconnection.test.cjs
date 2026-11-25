@@ -368,7 +368,7 @@ test("retryable backend recovery errors reconnect automatically until initializa
 test("replayed match payloads rebuild the arena with the original deadline and restored opponent notices", async () => {
   const h = renderer(lobbyCode, "LobbyUI", { username: "me", wins: 0, losses: 0 });
   h.render(); await flush();
-  const payload = { roomCode: "ABCDEF", roundNumber: 1, endsAt: 900000, serverNow: 100000,
+  const payload = { roomCode: "ABCDEF", roundId: "current-match", roundNumber: 1, endsAt: 900000, serverNow: 100000,
     problem: { title: "Problem", description: "Public statement", samples: [] } };
   h.socket.receive("room-state", { roomCode: "ABCDEF", status: "playing", hostUsername: "me", players: [{ username: "me" }, { username: "other" }] });
   h.socket.receive("match-starting", payload);

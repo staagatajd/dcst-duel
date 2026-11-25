@@ -38,6 +38,7 @@ export const CLIENT_ERROR_MESSAGES = [
   "Could not finish the match. Retrying...",
   "Invalid submission",
   "No match is running",
+  "This submission belongs to a different round.",
   "Time is up",
   "Your last submission is still being judged",
   "Please wait a few seconds",

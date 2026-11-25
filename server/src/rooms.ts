@@ -20,6 +20,7 @@ export type RoomStatus = "waiting" | "ready" | "playing";
 
 export interface MatchStartingPayload {
   roomCode: string;
+  roundId: string;
   roundNumber: number;
   problem: {
     title: string;

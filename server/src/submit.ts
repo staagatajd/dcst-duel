@@ -44,6 +44,8 @@ const VALID_LANGUAGES = new Set<SubmissionLanguage>([
 ]);
 
 interface SubmissionPayload {
+  roundId: string;
+  roundNumber: number;
   language: SubmissionLanguage;
   code: string;
 }
@@ -57,10 +59,11 @@ function isValidPayload(payload: unknown): payload is SubmissionPayload {
     return false;
   }
 
-  const { language, code } = payload as {
-    language?: unknown;
-    code?: unknown;
-  };
+  const { language, code, roundId, roundNumber } = payload as Partial<SubmissionPayload>;
+  if (typeof roundId !== "string" || !roundId || roundId.length > 36 ||
+      typeof roundNumber !== "number" || !Number.isSafeInteger(roundNumber) || roundNumber < 1) {
+    return false;
+  }
 
   if (
     typeof language !== "string" ||
@@ -115,6 +118,11 @@ export async function handleSubmitCode(
     room.endsAt === undefined
   ) {
     socket.emit("room-error", "No match is running");
+    return;
+  }
+
+  if (payload.roundId !== room.matchId || payload.roundNumber !== room.roundNumber) {
+    socket.emit("room-error", "This submission belongs to a different round.");
     return;
   }
 
