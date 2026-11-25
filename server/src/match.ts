@@ -88,6 +88,11 @@ export async function handleStartMatch(
     return;
   }
 
+  if (room.removals?.size) {
+    socket.emit("room-error", "Room is no longer available");
+    return;
+  }
+
   // Guard 3: the room needs both players.
   if (room.players.length < 2) {
     socket.emit("room-error", "Waiting for an opponent");

@@ -63,15 +63,16 @@ export async function resetOpenRoomDeadline(room: Room): Promise<void> {
   if (data?.length) room.openExpiresAt = deadline;
 }
 
-export async function releaseReservation(room: Room, userId: string): Promise<void> {
-  if (!room.reservationId) return;
-  const { error } = await supabaseAdmin.rpc("release_waiting_room", {
+export async function releaseReservation(room: Room, userId: string): Promise<boolean> {
+  if (!room.reservationId) return false;
+  const { data, error } = await supabaseAdmin.rpc("release_waiting_room", {
     p_match: room.reservationId, p_player: userId,
   });
   if (error) {
     console.error("Room release failed:", describeError(error));
     throw new Error("Could not leave room. Please retry.");
   }
+  return data === true;
 }
 
 export async function setHostAvailability(room: Room, available: boolean): Promise<void> {

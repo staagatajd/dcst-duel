@@ -660,11 +660,12 @@ test("explicit guest leave during match setup cannot leave a disconnected host b
 
 test("a failed reservation release during disconnect grace is caught and retried", async () => {
   delete room.matchId;
+  room.status = "ready";
   room.reservationId = "waiting";
   let releases = 0;
   rpc = async () => {
     releases++;
-    return { data: null, error: releases === 1 ? new Error("temporary DB failure") : null };
+    return { data: releases > 1, error: releases === 1 ? new Error("temporary DB failure") : null };
   };
 
   await disconnectSocket(guest);

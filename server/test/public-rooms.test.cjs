@@ -39,6 +39,7 @@ function database() {
     const b = {
       select() { return b; }, order() { return b; }, limit() { return b; },
       single() { single = true; return b; },
+      maybeSingle() { return b.single(); },
       eq(k,v) { filters.push((r) => r[k] === v); return b; },
       is(k,v) { filters.push((r) => (r[k] ?? null) === v); return b; },
       not(k,_op,v) { filters.push((r) => r[k] !== v); return b; },
@@ -82,6 +83,8 @@ function database() {
       const r = records.find((r) => r.id === args.p_match && r.status === "waiting");
       if (r?.player1_id === args.p_player) Object.assign(r, { status: "finished", end_reason: "cancelled", host_available: false });
       else if (r?.player2_id === args.p_player) r.player2_id = null;
+      else return { data: false, error: null };
+      return { data: true, error: null };
     }
     if (name === "expire_waiting_rooms") {
       const now = new Date().toISOString();
@@ -457,6 +460,32 @@ test("a guest leaving during match activation cannot race slot release against t
   release(); assert.equal((await cancelled).outcome, "cancelled");
   assert.equal(db.records[0].status, "finished");
   assert.equal(db.records[0].end_reason, "cancelled");
+});
+
+test("start waits for the room to settle when a guest release is already pending", async (t) => {
+  const db = database(); const b = await backend(); t.after(() => b.close());
+  const host = await b.connect("host"), guest = await b.connect("guest");
+  const created = event(host, "room-created"); host.emit("create-room"); const { roomCode } = await created;
+  const joined = event(guest, "room-joined"); guest.emit("join-room", { roomCode }); await joined;
+  const originalRpc = supabaseAdmin.rpc;
+  let release, entered;
+  const pending = new Promise((resolve) => { entered = resolve; });
+  supabaseAdmin.rpc = async (name, args) => {
+    if (name === "release_waiting_room") {
+      await new Promise((resume) => { release = resume; entered(); });
+    }
+    return originalRpc(name, args);
+  };
+  guest.emit("leave-room");
+  await pending;
+  const refused = event(host, "room-error"); host.emit("start-match");
+  assert.equal(await refused, "Room is no longer available");
+  supabaseAdmin.rpc = originalRpc;
+  const waiting = event(host, "room-state", (state) => state.status === "waiting");
+  release();
+  await waiting;
+  assert.equal(db.records[0].status, "waiting");
+  assert.equal(db.records[0].player2_id, null);
 });
 
 test("failed recovery preserves stage and Supabase diagnostics without publishing a partial cache", async () => {

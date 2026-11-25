@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { Server, Socket } from "socket.io";
 import { endMatch } from "./finish";
+import { MATCH_TIME_LIMIT_SECONDS } from "./match";
 import { supabaseAdmin } from "./db";
 import { createReservation, releaseReservation, resetOpenRoomDeadline, setHostAvailability, publishRooms, type WaitingMatch } from "./discovery";
 import { describeError } from "./errors";
@@ -49,7 +50,7 @@ export interface Room {
   pendingLeaves?: Set<string>;
   awaitingRematch?: boolean;
   rematchReady?: Set<string>;
-  removals?: Map<string, Promise<void>>;
+  removals?: Map<string, Promise<boolean | void>>;
 }
 
 export interface PublicRoomState {
@@ -476,7 +477,9 @@ export async function handleLeaveRoom(
         if (!room.matchId) {
           clearGraceTimers(room);
           for (const offline of [...room.players]) {
-            if (offline.disconnected) await removeOfflinePlayer(io, room, offline.userId);
+            if (!offline.disconnected) continue;
+            if (room.reservationId) (room.pendingLeaves ??= new Set()).add(offline.userId);
+            else await removeOfflinePlayer(io, room, offline.userId);
           }
           return;
         }
@@ -610,20 +613,40 @@ export async function maintainWaitingRooms(io: Server): Promise<void> {
 /** Remove a player only after any active match has been saved. */
 export async function removeRoomPlayer(io: Server, room: Room, userId: string): Promise<void> {
   const existing = room.removals?.get(userId);
-  if (existing) return existing;
+  if (existing) {
+    await existing;
+    return;
+  }
   const operation = removePlayer(io, room, userId);
   (room.removals ??= new Map()).set(userId, operation);
-  try { await operation; }
+  let activated: boolean | void;
+  try { activated = await operation; }
   finally { room.removals?.delete(userId); }
+  if (activated) await endMatch(io, room, { type: "forfeit", leaverUserId: userId });
 }
 
-async function removePlayer(io: Server, room: Room, userId: string): Promise<void> {
+async function removePlayer(io: Server, room: Room, userId: string): Promise<boolean | void> {
   if (rooms.get(room.roomCode) !== room) return;
   const player = room.players.find((p) => p.userId === userId);
   if (!player) return;
   if (room.reservationId) {
-    await releaseReservation(room, userId);
-    if (rooms.get(room.roomCode) !== room) return;
+    const reservationId = room.reservationId;
+    const released = await releaseReservation(room, userId);
+    if (rooms.get(room.roomCode) !== room || room.reservationId !== reservationId) return;
+    if (!released) {
+      const { data, error } = await supabaseAdmin.from("matches")
+        .select("id, status, problem_id, started_at").eq("id", reservationId).maybeSingle();
+      if (error) throw error;
+      if (rooms.get(room.roomCode) !== room || room.reservationId !== reservationId) return;
+      if (data?.status === "in_progress") {
+        room.status = "playing";
+        room.matchId = data.id;
+        room.problemId = data.problem_id;
+        room.endsAt = Date.parse(data.started_at) + MATCH_TIME_LIMIT_SECONDS * 1000;
+        (room.pendingLeaves ??= new Set()).add(userId);
+        return true;
+      }
+    }
   }
   const socket = io.sockets.sockets.get(player.socketId);
   // Consent never carries over to a different opponent.
