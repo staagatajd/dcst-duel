@@ -8,6 +8,7 @@ import { cancelStaleMatches } from "./cleanup";
 import { registerRoomHandlers } from "./socket-handlers";
 import { resolvePort, startBackend, type StartupState } from "./startup";
 import { describeError } from "./errors";
+import { createConnectionLimiter } from "./connection-limit";
 
 const app = express();
 let startup: StartupState | undefined;
@@ -53,6 +54,13 @@ io.use((_socket, next) => {
       data: { retryable: true },
     }));
     return;
+  }
+  next();
+});
+const allowConnection = createConnectionLimiter();
+io.use((socket, next) => {
+  if (!allowConnection(socket.handshake.address)) {
+    return next(new Error("Too many attempts. Wait a minute."));
   }
   next();
 });

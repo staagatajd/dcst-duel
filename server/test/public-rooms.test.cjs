@@ -427,14 +427,26 @@ test("completed public matches stay closed and both players use the existing rem
   const joined = event(guest, "room-joined"); guest.emit("join-public-room", { roomCode }); await joined;
   const started = event(guest, "match-starting"); host.emit("start-match"); await started;
   const result = event(guest, "match-finished");
+  const snapshot = event(third, "rooms:list", (list) => list.length === 0);
   await endMatch(b.io, rooms.get(roomCode), { type: "accepted", winnerUserId: "host" }); await result;
-  const snapshot = event(third, "rooms:list"); third.emit("rooms:get"); assert.deepEqual(await snapshot, []);
+  assert.deepEqual(await snapshot, []);
   const a = event(host, "match-starting"), c = event(guest, "match-starting");
   host.emit("request-rematch"); guest.emit("request-rematch");
   assert.deepEqual(await a, await c);
   assert.equal(db.records.length, 2); assert.equal(db.records[0].status, "finished");
   assert.equal(db.records[1].status, "in_progress"); assert.equal(db.records[1].visibility, "public");
   assert.equal(db.records[1].room_code, roomCode); assert.equal(db.records[1].problem_id, "different");
+});
+
+test("successive room-list requests are coalesced during the cooldown", async (t) => {
+  database(); const b = await backend(); t.after(() => b.close());
+  const host = await b.connect("host");
+  const originalFrom = supabaseAdmin.from;
+  let reads = 0;
+  supabaseAdmin.from = (table) => { if (table === "matches") reads++; return originalFrom(table); };
+  for (let i = 0; i < 5; i++) host.emit("rooms:get");
+  await delay(30);
+  assert.equal(reads, 0);
 });
 
 test("a guest leaving during match activation cannot race slot release against the committed match", async (t) => {

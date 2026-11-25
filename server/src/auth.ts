@@ -1,5 +1,6 @@
 import { Socket } from "socket.io";
 import { createClient } from "@supabase/supabase-js";
+import { createHash } from "node:crypto";
 
 // Read Supabase configuration from environment variables
 const supabaseUrl = process.env.SUPABASE_URL || "";
@@ -10,6 +11,8 @@ const supabase = createClient(supabaseUrl, supabasePublishableKey);
 
 // Map to track active user socket connections: userId -> socketId
 export const connectedUsers = new Map<string, string>();
+const pendingTokens = new Set<string>();
+const activeTokens = new Map<string, Socket>();
 
 /**
  * Socket.IO authentication middleware.
@@ -19,12 +22,17 @@ export async function authMiddleware(
   socket: Socket,
   next: (err?: Error) => void
 ) {
-  try {
-    const token = socket.handshake.auth?.token;
-    if (!token || typeof token !== "string") {
-      return next(new Error("Unauthorized"));
-    }
+  const token = socket.handshake.auth?.token;
+  if (typeof token !== "string" || !token || token.length > 8192) {
+    return next(new Error("Unauthorized"));
+  }
+  const tokenHash = createHash("sha256").update(token).digest("hex");
+  if (pendingTokens.has(tokenHash) || activeTokens.has(tokenHash)) {
+    return next(new Error("Already connected in another tab"));
+  }
+  pendingTokens.add(tokenHash);
 
+  try {
     // Verify access token with Supabase auth
     const {
       data: { user },
@@ -65,9 +73,18 @@ export async function authMiddleware(
     socket.data.userId = user.id;
     socket.data.username = profile.username;
     socket.data.rating = profile.rating;
+    activeTokens.set(tokenHash, socket);
+    const forgetToken = () => {
+      if (activeTokens.get(tokenHash) === socket) activeTokens.delete(tokenHash);
+      socket.conn.off("close", forgetToken);
+    };
+    socket.once("disconnect", forgetToken);
+    socket.conn.once("close", forgetToken);
 
     return next();
   } catch (_err) {
     return next(new Error("Unauthorized"));
+  } finally {
+    pendingTokens.delete(tokenHash);
   }
 }
