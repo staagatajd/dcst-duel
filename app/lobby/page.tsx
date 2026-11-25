@@ -28,12 +28,12 @@ export default async function LobbyPage() {
     redirect("/");
   }
 
-  // Read username, wins, losses, and rating from the profiles table for this user.
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("username, wins, losses, rating")
-    .eq("id", user.id)
-    .single();
+  const { data: profile } = await supabase.rpc("duel_my_profile").single<{
+    username: string;
+    wins: number;
+    losses: number;
+    rating: number;
+  }>();
 
   // Fall back to metadata username or a generic placeholder.
   const username =

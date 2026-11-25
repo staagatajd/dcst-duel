@@ -81,12 +81,9 @@ export async function authMiddleware(
       },
     });
 
-    // Read username from profiles table (where id = user.id)
     const { data: profile, error: profileError } = await userClient
-      .from("profiles")
-      .select("username, rating")
-      .eq("id", user.id)
-      .single();
+      .rpc("duel_my_profile")
+      .single<{ username: string; rating: number }>();
 
     if (profileError || !profile?.username) {
       return next(new Error("Unauthorized"));
