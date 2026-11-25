@@ -14,6 +14,7 @@ const { supabaseAdmin } = require("../src/db.ts");
 const { rooms, handleLeaveRoom, handleJoinRoom, toRoomState, resumeRoom, removeRoomPlayer } = require("../src/rooms.ts");
 const { endMatch } = require("../src/finish.ts");
 const { handleSubmitCode } = require("../src/submit.ts");
+const { judgeSubmission } = require("../src/judge.ts");
 const { MATCH_TIME_LIMIT_SECONDS, handleRematch, handleStartMatch } = require("../src/match.ts");
 const { captureMatchDeadline, remainingMatchMs } = require("../../lib/match-clock.ts");
 
@@ -125,6 +126,122 @@ afterEach(() => {
 
 const results = () => events.filter((e) => e.event === "match-finished");
 const flush = () => new Promise(setImmediate);
+const base64 = (text) => Buffer.from(text).toString("base64");
+
+test("submission details reach only the submitter and hidden tests carry fixed outcomes", async () => {
+  host.data.userId = room.players[0].userId = "feedback-player";
+  const privateCases = [
+    { input: "private wrong", status: 4, failure: "Wrong answer" },
+    { input: "private runtime", status: 11, failure: "Runtime error" },
+    { input: "private time", status: 5, failure: "Time limit exceeded" },
+    { input: "private memory", status: 12, message: "Memory limit exceeded.", failure: "Memory limit exceeded" },
+    { input: "private pass", status: 3 },
+  ];
+  const normalQuery = query;
+  query = async (table, request) => table === "problem_test_cases"
+    ? { data: [
+      ...privateCases.map(({ input }) => ({ input, expected_output: "private expected", is_sample: false })),
+      { input: "public input", expected_output: "public expected", is_sample: true },
+    ], error: null }
+    : normalQuery(table, request);
+  global.fetch = async (url, options) => {
+    const input = Buffer.from(JSON.parse(options.body).stdin, "base64").toString();
+    const fixture = privateCases.find((test) => test.input === input);
+    const fields = new URL(url).searchParams.get("fields");
+    assert.equal(fields, fixture ? "status,message" : "status,stdout,stderr,compile_output,message");
+    return new Response(JSON.stringify(fixture ? {
+      status: { id: fixture.status, description: "private description" },
+      message: base64(fixture.message ?? "private message"),
+      stdout: base64("private stdout"),
+      stderr: base64("private stderr"),
+      compile_output: base64("private compiler output"),
+    } : {
+      status: { id: 4 },
+      stdout: base64("x".repeat(2_001)),
+      stderr: base64("public stderr"),
+    }));
+  };
+  const normalRpc = supabaseAdmin.rpc;
+  supabaseAdmin.rpc = async (name, args) => {
+    assert.equal(name, "record_match_verdict");
+    assert.deepEqual(Object.keys(args).sort(), [
+      "p_judged_at", "p_language", "p_match_id", "p_passed_tests", "p_player_id", "p_sequence",
+      "p_source_code", "p_status", "p_total_tests",
+    ]);
+    return normalRpc(name, args);
+  };
+
+  await handleSubmitCode(io, host, submission);
+
+  assert.equal(events.length, 2);
+  const [ownerEvent, opponentEvent] = JSON.parse(JSON.stringify(events));
+  assert.equal(ownerEvent.target, "host");
+  assert.equal(ownerEvent.event, "submission-result");
+  assert.equal(ownerEvent.data.attempt, 1);
+  assert.equal(ownerEvent.data.language, "python");
+  assert.ok(Number.isFinite(Date.parse(ownerEvent.data.judgedAt)));
+  assert.deepEqual(ownerEvent.data.tests.slice(0, -1), privateCases.map(({ failure }) => ({
+    kind: "hidden",
+    passed: !failure,
+    ...(failure && { failure }),
+  })));
+  assert.deepEqual(ownerEvent.data.tests.at(-1), {
+    kind: "sample",
+    passed: false,
+    failure: "Wrong answer",
+    input: { text: "public input", truncated: false },
+    expectedOutput: { text: "public expected", truncated: false },
+    stdout: { text: "x".repeat(2_000), truncated: true },
+    stderr: { text: "public stderr", truncated: false },
+  });
+  assert.equal(JSON.stringify(events).includes("private "), false);
+  assert.deepEqual(opponentEvent, {
+    target: "guest", event: "opponent-submission-result",
+    data: { roundId: "match", status: "wrong_answer", passedTests: 1, totalTests: 6 },
+  });
+});
+
+test("compile feedback uses a sample when available and omits hidden compiler text", async () => {
+  const hidden = { input: "hidden", expectedOutput: "secret", isSample: false };
+  const sample = { input: "sample", expectedOutput: "public", isSample: true };
+  const diagnostic = "main.cpp:3: error: expected ';'\n" + "compiler note\n".repeat(170);
+  const requests = [];
+  global.fetch = async (_url, { body }) => {
+    requests.push(Buffer.from(JSON.parse(body).stdin, "base64").toString());
+    return new Response(JSON.stringify({ status: { id: 6 }, compile_output: base64(diagnostic) }));
+  };
+
+  const result = await judgeSubmission("cpp", "invalid", [hidden, sample], 1000);
+  assert.deepEqual(requests, ["sample"]);
+  assert.equal(result.status, "compile_error");
+  assert.equal(result.passedTests, 0);
+  assert.equal(result.totalTests, 2);
+  assert.deepEqual(result.compileError, { text: diagnostic.slice(0, 2_000), truncated: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(result.tests[0])), { kind: "hidden", passed: false });
+
+  const hiddenOnly = await judgeSubmission("cpp", "invalid", [hidden], 1000);
+  assert.deepEqual(hiddenOnly.compileError, { text: "The compiler could not build this submission.", truncated: false });
+  assert.equal(JSON.stringify(hiddenOnly).includes("compiler note"), false);
+});
+
+test("a sample runtime error keeps its diagnostics and mixed verdict precedence", async () => {
+  const stderr = "Traceback (most recent call last):\nValueError: " + "x".repeat(2_001);
+  global.fetch = async (_url, { body }) => {
+    const sample = Buffer.from(JSON.parse(body).stdin, "base64").toString() === "sample";
+    return new Response(JSON.stringify(sample
+      ? { status: { id: 11 }, stderr: base64(stderr), message: base64("Exited with error status 1") }
+      : { status: { id: 4 } }));
+  };
+  const result = await judgeSubmission("python", "invalid", [
+    { input: "hidden", expectedOutput: "secret", isSample: false },
+    { input: "sample", expectedOutput: "public", isSample: true },
+  ], 1000);
+
+  assert.equal(result.status, "wrong_answer");
+  assert.equal(result.tests[1].failure, "Runtime error");
+  assert.deepEqual(result.tests[1].stderr, { text: stderr.slice(0, 2_000), truncated: true });
+  assert.deepEqual(result.tests[1].runtimeMessage, { text: "Exited with error status 1", truncated: false });
+});
 
 test("accepted win sends private results with the non-submitter's real total", async () => {
   await endMatch(io, room, { type: "accepted", winnerUserId: "host" });

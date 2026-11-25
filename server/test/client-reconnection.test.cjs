@@ -136,6 +136,10 @@ function renderer(code, component, initialProps, auth = authMock()) {
       if (name === "@/components/match-screen") return { MatchScreen: "MatchScreen" };
       if (name === "@/components/result-screen") return { ResultScreen: "ResultScreen" };
       if (name === "@/components/code-editor") return { CodeEditor: "CodeEditor" };
+      if (name === "@/components/submission-results") return {
+        LANGUAGE_LABELS: { c: "C", cpp: "C++", java: "Java", python: "Python" },
+        SubmissionResults: "SubmissionResults",
+      };
       if (name === "./duel-artwork") return { DuelArtwork: "DuelArtwork" };
       if (name === "./auth.css") return {};
       if (name === "@/components/arena-ui") return { PlayerBadge: "PlayerBadge", initials: () => "ME" };

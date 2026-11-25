@@ -1,12 +1,13 @@
 // Throwaway test: runs the real judge on a few tiny programs.
 // Usage (in the server folder): npx tsx --env-file=.env scripts/judge-test.ts
-import { judgeSubmission, JudgeTest, SubmissionLanguage } from "../src/judge";
+import { judgeSubmission, type JudgeTest } from "../src/judge";
+import type { SubmissionLanguage } from "../src/submission-result";
 
 // A few tests of the "Digit Sum" problem (including a negative number and zero).
 const tests: JudgeTest[] = [
-  { input: "-5072", expectedOutput: "14" },
-  { input: "99", expectedOutput: "18" },
-  { input: "0", expectedOutput: "0" },
+  { input: "-5072", expectedOutput: "14", isSample: true },
+  { input: "99", expectedOutput: "18", isSample: true },
+  { input: "0", expectedOutput: "0", isSample: true },
 ];
 
 const cases: {
@@ -64,7 +65,7 @@ async function main() {
       console.log(
         `  got:      ${result.status} ${result.passedTests}/${result.totalTests}`
       );
-      if (result.message) console.log(`  message:  ${result.message}`);
+      if (result.compileError) console.log(`  message:  ${result.compileError.text}`);
     } catch (error) {
       console.log(`\n${c.name}: ERROR`, (error as Error).message);
     }

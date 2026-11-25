@@ -2,13 +2,12 @@ import { Server, Socket } from "socket.io";
 import { getRoomByUserId, rooms } from "./rooms";
 import { supabaseAdmin } from "./db";
 import { endMatch } from "./finish";
-import {
-  judgeSubmission,
-  JudgeBusyError,
-  JudgeResult,
-  JudgeTest,
+import { judgeSubmission, JudgeBusyError, type JudgeResult, type JudgeTest } from "./judge";
+import type {
   SubmissionLanguage,
-} from "./judge";
+  SubmissionResult,
+  SubmissionSummary,
+} from "./submission-result";
 
 // In-memory state:
 // User IDs currently having a submission judged
@@ -202,6 +201,7 @@ export async function handleSubmitCode(
     ).map((tc) => ({
       input: tc.input,
       expectedOutput: tc.expected_output,
+      isSample: tc.is_sample === true,
     }));
     const timeLimitMs = problemRes.data.time_limit_ms;
 
@@ -233,6 +233,7 @@ export async function handleSubmitCode(
     }
 
     const sequence = room.verdictSequence = (room.verdictSequence ?? 0) + 1;
+    const judgedAtIso = new Date(judgedAt).toISOString();
     const save = (room.verdictWrites ?? Promise.resolve()).then(async () =>
       supabaseAdmin.rpc("record_match_verdict", {
         p_match_id: matchId,
@@ -242,7 +243,7 @@ export async function handleSubmitCode(
         p_passed_tests: judgeResult.passedTests,
         p_total_tests: judgeResult.totalTests,
         p_status: judgeResult.status,
-        p_judged_at: new Date(judgedAt).toISOString(),
+        p_judged_at: judgedAtIso,
         p_sequence: sequence,
       }));
     room.verdictWrites = save.then(() => {}, () => {});
@@ -264,23 +265,28 @@ export async function handleSubmitCode(
       return;
     }
 
-    // 11. Send result to sender only
-    const resultPayload: {
-      status: string;
-      passedTests: number;
-      totalTests: number;
-      message?: string;
-    } = {
+    const summary: SubmissionSummary = {
+      roundId: matchId,
       status: judgeResult.status,
       passedTests: judgeResult.passedTests,
       totalTests: judgeResult.totalTests,
     };
-
-    if (judgeResult.status === "compile_error") {
-      resultPayload.message = judgeResult.message ?? "";
-    }
-
+    const resultPayload: SubmissionResult = {
+      ...summary,
+      attempt: submissionCount + 1,
+      judgedAt: judgedAtIso,
+      language,
+      tests: judgeResult.tests,
+      message: judgeResult.compileError?.text,
+      messageTruncated: judgeResult.compileError?.truncated,
+    };
     socket.emit("submission-result", resultPayload);
+
+    const opponent = room.players.find((player) => player.userId !== userId);
+    if (opponent?.socketId) {
+      const opponentSocket = io.sockets.sockets.get(opponent.socketId);
+      opponentSocket?.emit("opponent-submission-result", summary);
+    }
 
     // 12. Winner logic: conclude the match if submitted code was accepted
     if (judgeResult.status === "accepted") {

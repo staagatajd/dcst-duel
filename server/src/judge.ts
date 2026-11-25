@@ -1,29 +1,24 @@
-import { compilerDiagnostic } from "./compiler-output";
+import type {
+  ResultText,
+  SubmissionLanguage,
+  SubmissionStatus,
+  SubmissionVerdict,
+  TestFailure,
+  TestResult,
+} from "./submission-result";
 
 // The real judge: sends the player's code to Judge0 (on our Azure VM).
-
-export type SubmissionLanguage = "c" | "cpp" | "java" | "python";
-
-export type SubmissionStatus =
-  | "accepted"
-  | "wrong_answer"
-  | "compile_error"
-  | "runtime_error"
-  | "time_limit";
 
 // One test: what goes in, and what should come out.
 export interface JudgeTest {
   input: string;
   expectedOutput: string;
+  isSample: boolean;
 }
 
-export interface JudgeResult {
-  status: SubmissionStatus;
-  passedTests: number;
-  totalTests: number;
-  // Only for compile errors in the player's own code.
-  // Never put test data in here.
-  message?: string;
+export interface JudgeResult extends SubmissionVerdict {
+  tests: TestResult[];
+  compileError?: ResultText;
 }
 
 // Judge0 language ids. Checked against our own Judge0 (GET /languages).
@@ -119,28 +114,75 @@ function toBase64(text: string): string {
   return Buffer.from(text, "utf8").toString("base64");
 }
 
-function fromBase64(text: string | null): string {
+function fromBase64(text: string | null | undefined): string {
   if (!text) return "";
   return Buffer.from(text, "base64").toString("utf8");
 }
 
 // The parts of Judge0's answer that we use.
 interface Judge0Answer {
-  status: { id: number; description: string };
-  compile_output: string | null;
+  status: { id: number; description?: string };
+  stdout?: string | null;
+  stderr?: string | null;
+  compile_output?: string | null;
+  message?: string | null;
 }
 
+const FAILURE_LABELS: Record<Exclude<SubmissionStatus, "accepted" | "compile_error">, TestFailure> = {
+  wrong_answer: "Wrong answer",
+  runtime_error: "Runtime error",
+  time_limit: "Time limit exceeded",
+  memory_limit: "Memory limit exceeded",
+};
+
 // Judge0 status ids -> our statuses.
-function mapStatus(id: number): SubmissionStatus {
+function mapStatus({ status: { id, description }, message }: Judge0Answer): SubmissionStatus {
   if (id === 3) return "accepted";
   if (id === 4) return "wrong_answer";
   if (id === 5) return "time_limit";
   if (id === 6) return "compile_error";
+  // Stock Judge0 CE can report memory failures as runtime errors. Use the
+  // distinct verdict only when the judge or sandbox explicitly identifies it.
+  if (/^memory limit exceeded\.?$/i.test(description?.trim() ?? "") ||
+      ((id >= 7 && id <= 12) && /^memory limit exceeded\.?$/i.test(fromBase64(message).trim()))) {
+    return "memory_limit";
+  }
   if (id >= 7 && id <= 12) return "runtime_error"; // crashes
   if (id === 14) return "runtime_error";
   // 1 and 2 (still running), 13 (Judge0 internal error), anything else:
   // not the player's fault, so we throw.
   throw new Error(`Unexpected Judge0 status ${id}`);
+}
+
+function preview(text: string): ResultText {
+  const truncated = text.length > 2_000;
+  return {
+    text: truncated ? text.slice(0, 2_000).replace(/[\uD800-\uDBFF]$/, "") : text,
+    truncated,
+  };
+}
+
+// Build client-safe results from explicit fields. A hidden program can copy
+// stdin into any of its output channels, so never decode those channels.
+function publicTestResult(test: JudgeTest, status: SubmissionStatus, answer?: Judge0Answer): TestResult {
+  const passed = status === "accepted";
+  const failure = status === "accepted" || status === "compile_error" ? undefined : FAILURE_LABELS[status];
+  if (test.isSample !== true) return { kind: "hidden", passed, failure };
+
+  const stderr = fromBase64(answer?.stderr);
+  const runtimeMessage = status === "runtime_error"
+    ? fromBase64(answer?.message) || (!stderr ? answer?.status.description : undefined)
+    : undefined;
+  return {
+    kind: "sample",
+    passed,
+    failure,
+    input: preview(test.input),
+    expectedOutput: preview(test.expectedOutput),
+    stdout: preview(fromBase64(answer?.stdout)),
+    stderr: stderr ? preview(stderr) : undefined,
+    runtimeMessage: runtimeMessage ? preview(runtimeMessage) : undefined,
+  };
 }
 
 // Send ONE test to Judge0 and wait for its answer.
@@ -150,8 +192,9 @@ async function runOneTest(
   test: JudgeTest,
   timeLimitMs: number
 ): Promise<Judge0Answer> {
+  const fields = test.isSample === true ? "status,stdout,stderr,compile_output,message" : "status,message";
   const response = await fetch(
-    `${baseUrl}/submissions?base64_encoded=true&wait=true`,
+    `${baseUrl}/submissions?base64_encoded=true&wait=true&fields=${fields}`,
     {
       method: "POST",
       headers: {
@@ -204,11 +247,18 @@ async function runSubmission(
   }
 
   let passedTests = 0;
-  let firstFailure: SubmissionStatus | null = null;
+  let firstFailure: { index: number; status: SubmissionStatus } | undefined;
+  const results: TestResult[] = [];
+  const sampleIndex = tests.findIndex((test) => test.isSample === true);
+  const indices = tests.map((_, index) => index).filter((index) => index !== sampleIndex);
+  // Compile on a public sample first so any compiler text comes from a sample.
+  // Keep the original test order for overall verdict precedence and display.
+  if (sampleIndex !== -1) indices.unshift(sampleIndex);
 
-  for (const test of tests) {
+  for (const index of indices) {
+    const test = tests[index];
     const answer = await runOneTest(language, sourceCode, test, timeLimitMs);
-    const status = mapStatus(answer.status.id);
+    const status = mapStatus(answer);
 
     // A compile error fails every test the same way, so stop here.
     if (status === "compile_error") {
@@ -216,16 +266,22 @@ async function runSubmission(
         status,
         passedTests: 0,
         totalTests,
-        message: compilerDiagnostic(fromBase64(answer.compile_output).slice(0, 8000)),
+        tests: tests.map((test) => publicTestResult(test, status)),
+        compileError: preview(
+          (test.isSample === true && (fromBase64(answer.compile_output) ||
+            fromBase64(answer.stderr) || fromBase64(answer.message))) ||
+          "The compiler could not build this submission."
+        ),
       };
     }
 
+    results[index] = publicTestResult(test, status, answer);
     if (status === "accepted") {
       passedTests += 1;
-    } else if (firstFailure === null) {
-      firstFailure = status; // the first problem decides the final status
+    } else if (!firstFailure || index < firstFailure.index) {
+      firstFailure = { index, status };
     }
   }
 
-  return { status: firstFailure ?? "accepted", passedTests, totalTests };
+  return { status: firstFailure?.status ?? "accepted", passedTests, totalTests, tests: results };
 }
