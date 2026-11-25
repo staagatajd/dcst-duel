@@ -69,7 +69,7 @@ function database() {
     if (name === "create_waiting_room") {
       if (records.some((r) => r.status !== "finished" && [r.player1_id,r.player2_id].includes(args.p_host))) return unavailable("You are already in a room");
       const row = { id: `match-${++sequence}`, room_code: args.p_code, visibility: args.p_visibility,
-        player1_id: args.p_host, player2_id: null, problem_id: "problem", status: "waiting",
+        player1_id: args.p_host, player2_id: null, problem_id: null, status: "waiting",
         host_available: true, expires_at: new Date(Date.now() + 60000).toISOString() };
       records.push(row); return { data: { ...row }, error: null };
     }
@@ -389,7 +389,8 @@ test("real Socket.IO clients discover, join and play the same public match; priv
   const created = event(host, "room-created"); host.emit("create-room", { visibility: "public" });
   const { roomCode } = await created;
   const list = await listed;
-  assert.deepEqual(list, [{ roomCode, hostUsername: "host", problemTitle: "Shared problem", mode: "Race", playerCount: 1 }]);
+  assert.deepEqual(list, [{ roomCode, hostUsername: "host", mode: "Race", playerCount: 1 }]);
+  assert.equal(db.records[0].problem_id, null);
   const removed = event(third, "rooms:list", (list) => list.length === 0);
   const joined = event(guest, "room-joined"); guest.emit("join-public-room", { roomCode }); await joined; await removed;
   const full = event(third, "room-error"); third.emit("join-public-room", { roomCode }); assert.match(await full, /available/);
@@ -452,7 +453,8 @@ test("completed public matches stay closed and both players use the existing rem
   assert.deepEqual(await a, await c);
   assert.equal(db.records.length, 2); assert.equal(db.records[0].status, "finished");
   assert.equal(db.records[1].status, "in_progress"); assert.equal(db.records[1].visibility, "public");
-  assert.equal(db.records[1].room_code, roomCode); assert.equal(db.records[1].problem_id, "different");
+  assert.equal(db.records[1].room_code, roomCode);
+  assert.notEqual(db.records[1].problem_id, db.records[0].problem_id);
 });
 
 test("successive room-list requests are coalesced during the cooldown", async (t) => {

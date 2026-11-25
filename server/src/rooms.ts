@@ -568,7 +568,7 @@ export async function recoverWaitingRooms(io: Server): Promise<void> {
   const { error: expiredError } = await supabaseAdmin.rpc("expire_waiting_rooms");
   if (expiredError) throw new Error(`Waiting-room expiry failed: ${describeError(expiredError)}. Verify the public-room migration is applied`);
   const { data, error } = await supabaseAdmin.from("matches")
-    .select("id, room_code, player1_id, player2_id, problem_id, visibility, expires_at, open_expires_at, host:profiles!matches_player1_id_fkey(username,rating), guest:profiles!matches_player2_id_fkey(username,rating)")
+    .select("id, room_code, player1_id, player2_id, visibility, expires_at, open_expires_at, host:profiles!matches_player1_id_fkey(username,rating), guest:profiles!matches_player2_id_fkey(username,rating)")
     .eq("status", "waiting").not("room_code", "is", null).limit(500);
   if (error) throw new Error(`Waiting-room recovery query failed: ${describeError(error)}`);
   const recovered: Room[] = [];
@@ -577,7 +577,7 @@ export async function recoverWaitingRooms(io: Server): Promise<void> {
     const guest = row.guest as unknown as { username: string; rating: number } | null;
     const room: Room = {
       roomCode: row.room_code, hostUserId: row.player1_id,
-      visibility: row.visibility, reservationId: row.id, problemId: row.problem_id,
+      visibility: row.visibility, reservationId: row.id,
       status: row.player2_id ? "ready" : "waiting",
       readyExpiresAt: row.player2_id ? Date.parse(row.expires_at) : undefined,
       openExpiresAt: row.open_expires_at ? Date.parse(row.open_expires_at) : undefined,

@@ -26,7 +26,7 @@ across finished rounds. Existing historical rows stay private.
 
 Backend-only SQL functions:
 
-- `create_waiting_room(uuid,text,text)` creates a reservation and selects its problem.
+- `create_waiting_room(uuid,text,text)` creates a reservation. The backend selects its problem when the host starts the match.
 - `reserve_room_slot(uuid,text,boolean)` atomically reserves player2. Its conditional
   UPDATE locks/rechecks the row under contention. A per-user transaction advisory
   lock prevents simultaneous create/join operations from putting one user in two rooms.
@@ -38,8 +38,7 @@ Only `service_role` may execute these functions. Participant-only SELECT RLS and
 the absence of client match write policies are unchanged. Socket identities come
 from the existing Supabase JWT/profile middleware. Client-supplied identities,
 statuses, and match IDs are never used to authorize room operations. Summaries
-contain only room code, host username, problem title, mode, and player count;
-socket IDs, auth IDs, ratings, private rooms, and hidden tests are excluded.
+contain room code, host username, mode, and player count.
 
 ## Socket protocol
 
@@ -47,7 +46,7 @@ socket IDs, auth IDs, ratings, private rooms, and hidden tests are excluded.
 | --- | --- | --- |
 | `create-room` | Client → server | Optional `{ visibility: 'private' \| 'public' }` |
 | `rooms:get` | Client → server | Subscribe and request an initial snapshot; repeated on reconnect |
-| `rooms:list` | Server → subscribers | Full ordered array of `{ roomCode, hostUsername, problemTitle, mode: 'Race', playerCount: 1 }` |
+| `rooms:list` | Server → subscribers | Full ordered array of `{ roomCode, hostUsername, mode: 'Race', playerCount: 1 }` |
 | `rooms:error` | Server → subscribers | Temporary discovery failure; maintenance retries |
 | `join-public-room` | Client → server | `{ roomCode }`; DB requires public visibility |
 | `join-room` | Client → server | Existing code join; same atomic reservation handler |

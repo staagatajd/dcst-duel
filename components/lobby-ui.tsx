@@ -55,7 +55,6 @@ interface RoomState {
 interface DiscoverableRoom {
   roomCode: string;
   hostUsername: string;
-  problemTitle: string;
   mode: string;
   playerCount: number;
 }

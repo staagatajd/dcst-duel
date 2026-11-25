@@ -29,8 +29,8 @@ BEGIN
     FOREACH mode IN ARRAY ARRAY['public', 'private'] LOOP
         FOR i IN 1..20 LOOP
             saved := public.create_waiting_room(host_id, 'ACTIVE', mode);
-            IF saved.problem_id <> active_id THEN
-                RAISE EXCEPTION 'New room picked an inactive problem';
+            IF saved.problem_id IS NOT NULL THEN
+                RAISE EXCEPTION 'Waiting reservation revealed a problem';
             END IF;
             PERFORM public.release_waiting_room(saved.id, host_id);
         END LOOP;

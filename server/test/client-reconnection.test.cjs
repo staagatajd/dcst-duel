@@ -410,7 +410,7 @@ test("the public browser loads live snapshots, joins without a code, and recover
   h.render(); await flush(); h.socket.receive("connect");
   assert.ok(h.socket.sent.some((e) => e.event === "rooms:get"));
   assert.ok(find(h.render(), (n) => n.props.children?.includes?.("Loading public rooms…")));
-  h.socket.receive("rooms:list", [{ roomCode: "PUBLIC", hostUsername: "host", problemTitle: "Challenge", mode: "Race", playerCount: 1 }]);
+  h.socket.receive("rooms:list", [{ roomCode: "PUBLIC", hostUsername: "host", mode: "Race", playerCount: 1 }]);
   let button = find(h.render(), (n) => n.props["aria-label"] === "Join room PUBLIC");
   assert.ok(button); button.props.onClick();
   assert.equal(h.socket.sent.at(-1).event, "join-public-room");

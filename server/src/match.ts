@@ -140,9 +140,7 @@ export async function handleStartMatch(
   };
 
   try {
-    const { problemId, hasActiveProblems } = room.reservationId
-      ? { problemId: room.problemId, hasActiveProblems: Boolean(room.problemId) }
-      : await pickRandomProblemId(room.lastProblemId);
+    const { problemId, hasActiveProblems } = await pickRandomProblemId(room.lastProblemId);
 
     // The room may have changed while we waited (a player left).
     // If so, stop quietly. The leave code already fixed the status.

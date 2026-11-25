@@ -20,7 +20,6 @@ export interface WaitingMatch {
   room_code: string;
   player1_id: string;
   player2_id: string | null;
-  problem_id: string;
   visibility: "public" | "private";
   expires_at: string;
   open_expires_at: string | null;
@@ -37,7 +36,6 @@ export async function createReservation(room: Room): Promise<void> {
   }
   const saved = data as WaitingMatch;
   room.reservationId = saved.id;
-  room.problemId = saved.problem_id;
   try {
     await resetOpenRoomDeadline(room);
     if (!room.openExpiresAt) throw new Error("Room is no longer available");
@@ -98,7 +96,7 @@ export function publishRooms(io: Server, socket?: Socket): Promise<void> {
   const send = async () => {
     try {
       const { data, error } = await supabaseAdmin.from("matches")
-        .select("room_code, profiles!matches_player1_id_fkey(username), problems(title)")
+        .select("room_code, profiles!matches_player1_id_fkey(username)")
         .eq("visibility", "public").eq("status", "waiting")
         .eq("host_available", true).is("player2_id", null)
         .gt("open_expires_at", new Date().toISOString())
@@ -107,7 +105,6 @@ export function publishRooms(io: Server, socket?: Socket): Promise<void> {
       const list = (data ?? []).map((row) => ({
         roomCode: row.room_code,
         hostUsername: (row.profiles as unknown as { username: string })?.username ?? "Host",
-        problemTitle: (row.problems as unknown as { title: string })?.title ?? "Coding challenge",
         mode: "Race", playerCount: 1,
       }));
       (socket ?? io.to(DISCOVERY_CHANNEL)).emit("rooms:list", list);

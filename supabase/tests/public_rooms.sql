@@ -61,7 +61,8 @@ BEGIN
    RAISE EXCEPTION 'Expired room did not finish';
  END IF;
  m := public.create_waiting_room(h,'SECRET','private'); -- code reuse after closure
- UPDATE public.matches SET player2_id=g, status='in_progress' WHERE id=m.id;
+ UPDATE public.matches SET player2_id=g, status='in_progress',
+   problem_id=(SELECT id FROM public.problems WHERE title='Room test') WHERE id=m.id;
  rejected := FALSE;
  BEGIN PERFORM public.create_waiting_room(h,'SECOND','public');
  EXCEPTION WHEN raise_exception THEN rejected := TRUE; END;
@@ -149,6 +150,9 @@ SELECT set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000001'
 DO $$ BEGIN
  IF NOT EXISTS (SELECT 1 FROM public.matches WHERE room_code='RLSAAA') THEN
    RAISE EXCEPTION 'Host cannot read own reservation';
+ END IF;
+ IF EXISTS (SELECT 1 FROM public.matches WHERE room_code='RLSAAA' AND problem_id IS NOT NULL) THEN
+   RAISE EXCEPTION 'Host can see the waiting room problem';
  END IF;
  UPDATE public.matches SET status='in_progress' WHERE room_code='RLSAAA';
  IF FOUND THEN RAISE EXCEPTION 'Client changed match status'; END IF;
