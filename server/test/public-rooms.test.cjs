@@ -35,12 +35,13 @@ function database() {
   let sequence = 0;
   const calls = [];
   supabaseAdmin.from = (table) => {
-    const filters = []; let operation = "read", value, single = false;
+    const filters = []; let operation = "read", value, single = false, limit;
     const b = {
-      select() { return b; }, order() { return b; }, limit() { return b; },
+      select() { return b; }, order() { return b; }, limit(size) { limit = size; return b; },
       single() { single = true; return b; },
       maybeSingle() { return b.single(); },
       eq(k,v) { filters.push((r) => r[k] === v); return b; },
+      in(k,v) { filters.push((r) => v.includes(r[k])); return b; },
       is(k,v) { filters.push((r) => (r[k] ?? null) === v); return b; },
       not(k,_op,v) { filters.push((r) => r[k] !== v); return b; },
       gt(k,v) { filters.push((r) => r[k] > v); return b; },
@@ -55,6 +56,7 @@ function database() {
           let rows = records.filter((r) => filters.every((f) => f(r)));
           if (operation === "update") rows.forEach((r) => Object.assign(r, value));
           if (operation === "insert") { rows = [{ id: `match-${++sequence}`, ...value }]; records.push(...rows); }
+          if (limit !== undefined) rows = rows.slice(0, limit);
           rows = rows.map((r) => ({ ...r, profiles: { username: r.player1_id }, problems: { title: "Shared problem" }, host: { username: r.player1_id, rating: 1000 }, guest: r.player2_id ? { username: r.player2_id, rating: 1000 } : null }));
           return { data: single ? rows[0] ?? null : rows, error: null };
         }).then(resolve, reject);
@@ -487,6 +489,38 @@ test("start waits for the room to settle when a guest release is already pending
   await waiting;
   assert.equal(db.records[0].status, "waiting");
   assert.equal(db.records[0].player2_id, null);
+});
+
+test("the last available room slot includes a reservation still being saved", async (t) => {
+  database(); const b = await backend(); t.after(() => b.close());
+  const host = await b.connect("host"), guest = await b.connect("guest");
+  for (let i = 0; i < 499; i++) rooms.set(String(i), { status: "playing", players: [] });
+  const originalRpc = supabaseAdmin.rpc;
+  let release, entered;
+  const pending = new Promise((resolve) => { entered = resolve; });
+  supabaseAdmin.rpc = async (name, args) => {
+    if (name === "create_waiting_room") {
+      await new Promise((resume) => { release = resume; entered(); });
+    }
+    return originalRpc(name, args);
+  };
+  const created = event(host, "room-created"); host.emit("create-room"); await pending;
+  const refused = event(guest, "room-error"); guest.emit("create-room");
+  assert.equal(await refused, "The arena is full. Try again later.");
+  supabaseAdmin.rpc = originalRpc;
+  release(); await created;
+  assert.equal(rooms.size, 500);
+});
+
+test("maintenance checks a tracked reservation past the first 500 waiting records", async (t) => {
+  const db = database(); const b = await backend(); t.after(() => b.close());
+  const host = await b.connect("host");
+  for (let i = 0; i < 500; i++) {
+    db.records.push({ id: String(i), status: "waiting", expires_at: new Date(Date.now() + 60000).toISOString() });
+  }
+  const created = event(host, "room-created"); host.emit("create-room"); const { roomCode } = await created;
+  await maintainWaitingRooms(b.io);
+  assert.equal(rooms.get(roomCode)?.status, "waiting");
 });
 
 test("failed recovery preserves stage and Supabase diagnostics without publishing a partial cache", async () => {

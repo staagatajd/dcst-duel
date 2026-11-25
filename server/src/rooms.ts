@@ -66,6 +66,8 @@ export interface PublicRoomState {
 
 // In-memory room store: roomCode -> Room
 export const rooms = new Map<string, Room>();
+const pendingRoomCodes = new Set<string>();
+const MAX_ROOMS = 500;
 
 export const DISCONNECT_GRACE_MS = 45_000;
 
@@ -270,7 +272,7 @@ export function generateRoomCode(): string {
       const idx = crypto.randomInt(0, CODE_CHARS.length);
       code += CODE_CHARS[idx];
     }
-  } while (rooms.has(code));
+  } while (rooms.has(code) || pendingRoomCodes.has(code));
   return code;
 }
 
@@ -305,7 +307,7 @@ export async function handleCreateRoom(io: Server, socket: Socket, payload?: { v
     return;
   }
 
-  if (rooms.size >= 500) {
+  if (rooms.size + pendingRoomCodes.size >= MAX_ROOMS) {
     socket.emit("room-error", "The arena is full. Try again later.");
     return;
   }
@@ -326,14 +328,19 @@ export async function handleCreateRoom(io: Server, socket: Socket, payload?: { v
     status: "waiting",
   };
 
-  await createReservation(room);
-  // The socket may have disconnected while its reservation was being saved.
-  if (!socket.connected) {
-    await releaseReservation(room, userId);
-    await publishRooms(io);
-    return;
+  pendingRoomCodes.add(roomCode);
+  try {
+    await createReservation(room);
+    // The socket may have disconnected while its reservation was being saved.
+    if (!socket.connected) {
+      await releaseReservation(room, userId);
+      await publishRooms(io);
+      return;
+    }
+    rooms.set(roomCode, room);
+  } finally {
+    pendingRoomCodes.delete(roomCode);
   }
-  rooms.set(roomCode, room);
   scheduleOpenRoomExpiry(io, room);
   socket.join(roomCode);
 
@@ -605,13 +612,17 @@ export async function maintainWaitingRooms(io: Server): Promise<void> {
   }
   const { error } = await supabaseAdmin.rpc("expire_waiting_rooms");
   if (error) throw error;
-  const { data, error: readError } = await supabaseAdmin.from("matches")
-    .select("id").eq("status", "waiting").limit(500);
-  if (readError) throw readError;
-  const live = new Set((data ?? []).map((row) => row.id));
-  for (const room of rooms.values()) {
-    if (!room.reservationId || room.status === "playing" || live.has(room.reservationId)) continue;
-    closeExpiredRoom(io, room);
+  const waiting = [...rooms.values()].flatMap((room) =>
+    room.reservationId && room.status !== "playing" ? [{ room, id: room.reservationId }] : []);
+  for (let offset = 0; offset < waiting.length; offset += 100) {
+    const batch = waiting.slice(offset, offset + 100);
+    const { data, error: readError } = await supabaseAdmin.from("matches")
+      .select("id, status").in("id", batch.map(({ id }) => id));
+    if (readError) throw readError;
+    const live = new Set((data ?? []).filter((row) => row.status !== "finished").map((row) => row.id));
+    for (const { room, id } of batch) {
+      if (room.reservationId === id && room.status !== "playing" && !live.has(id)) closeExpiredRoom(io, room);
+    }
   }
   await publishRooms(io);
 }
