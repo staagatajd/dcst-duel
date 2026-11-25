@@ -9,6 +9,7 @@ import {
   Lock,
   User,
   ChevronRight,
+  Loader2,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { Input } from "@/components/ui/input";
@@ -361,7 +362,7 @@ export function AuthCard() {
               </div>
 
               {/* Submit */}
-              <SubmitButton loading={loading} label="Log in" loadingLabel="Signing in…" />
+              <SubmitButton loading={loading} label="Log in" loadingLabel="Logging in…" />
             </form>
           )}
 
@@ -485,23 +486,32 @@ function SubmitButton({
   loadingLabel: string;
 }) {
   return (
-    <button
-      type="submit"
-      disabled={loading}
-      className={[
-        "mt-1 w-full flex items-center justify-center gap-2",
-        "rounded-lg border border-primary/40",
-        "px-4 py-2.5",
-        "font-mono text-sm font-medium",
-        "text-primary-foreground",
-        "transition-opacity duration-150",
-        "disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
-      ].join(" ")}
-
-    >
-      <span>{loading ? loadingLabel : label}</span>
-      {!loading && <ChevronRight className="size-4" aria-hidden="true" />}
-    </button>
+    <>
+      <button
+        type="submit"
+        disabled={loading}
+        aria-busy={loading}
+        className={[
+          "mt-1 w-full flex items-center justify-center gap-2",
+          "rounded-lg border border-primary/40",
+          "px-4 py-2.5",
+          "font-mono text-sm font-medium",
+          "text-primary-foreground",
+          "transition-opacity duration-150",
+          "disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
+        ].join(" ")}
+      >
+        <span>{loading ? loadingLabel : label}</span>
+        {loading ? (
+          <Loader2 className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+        ) : (
+          <ChevronRight className="size-4" aria-hidden="true" />
+        )}
+      </button>
+      <span className="sr-only" aria-live="polite" aria-atomic="true">
+        {loading ? loadingLabel : ""}
+      </span>
+    </>
   );
 }
