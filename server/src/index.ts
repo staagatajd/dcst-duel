@@ -9,6 +9,7 @@ import { registerRoomHandlers } from "./socket-handlers";
 import { resolvePort, startBackend, type StartupState } from "./startup";
 import { describeError } from "./errors";
 import { createConnectionLimiter } from "./connection-limit";
+import * as textParser from "./text-socket-parser";
 
 const app = express();
 let startup: StartupState | undefined;
@@ -40,6 +41,8 @@ const httpServer = http.createServer(app);
 
 // Socket.IO server configured with identical CORS origins
 const io = new Server(httpServer, {
+  parser: textParser,
+  maxHttpBufferSize: textParser.MAX_SOCKET_PACKET_BYTES,
   pingInterval: 10000,
   pingTimeout: 8000,
   cors: {

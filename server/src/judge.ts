@@ -1,3 +1,5 @@
+import { compilerDiagnostic } from "./compiler-output";
+
 // The real judge: sends the player's code to Judge0 (on our Azure VM).
 
 export type SubmissionLanguage = "c" | "cpp" | "java" | "python";
@@ -214,7 +216,7 @@ async function runSubmission(
         status,
         passedTests: 0,
         totalTests,
-        message: fromBase64(answer.compile_output).slice(0, 2000),
+        message: compilerDiagnostic(fromBase64(answer.compile_output).slice(0, 8000)),
       };
     }
 

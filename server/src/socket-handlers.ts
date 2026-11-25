@@ -1,8 +1,11 @@
 import { Server } from "socket.io";
 import { connectedUsers, monitorSocketSession } from "./auth";
-import { handleCreateRoom, handleJoinRoom, handleLeaveRoom, getRoomByUserId, resumeRoom, toRoomState } from "./rooms";
+import {
+  handleCreateRoom, handleJoinRoom, handleLeaveRoom, getRoomByUserId, resumeRoom,
+  toRoomState, readRoomCode, readRoomVisibility, rejectInvalidJoin,
+} from "./rooms";
 import { handleStartMatch, handleRematch } from "./match";
-import { handleSubmitCode } from "./submit";
+import { handleSubmitCode, readSubmission } from "./submit";
 import { DISCOVERY_CHANNEL, publishRooms } from "./discovery";
 import { clientErrorMessage } from "./client-errors";
 import { describeError } from "./errors";
@@ -55,13 +58,17 @@ export function registerRoomHandlers(io: Server): void {
       });
       userOperations.set(userId, next);
     };
+    const noPayload = (operation: () => void) => (...args: unknown[]) => {
+      if (args.length) socket.emit("room-error", "Invalid room settings");
+      else operation();
+    };
     enqueue(async () => {
       await resumeRoom(io, socket);
       if (!getRoomByUserId(userId)) socket.emit("room-reset");
     }, true);
     let discoveryPending = false;
     let nextDiscoveryAt = 0;
-    socket.on("rooms:get", () => {
+    socket.on("rooms:get", noPayload(() => {
       if (discoveryPending || Date.now() < nextDiscoveryAt) return;
       discoveryPending = true;
       void socket.join(DISCOVERY_CHANNEL);
@@ -69,16 +76,33 @@ export function registerRoomHandlers(io: Server): void {
         discoveryPending = false;
         nextDiscoveryAt = Date.now() + DISCOVERY_COOLDOWN_MS;
       }).catch(console.error);
+    }));
+    socket.on("create-room", (payload, ...extras) => {
+      const visibility = readRoomVisibility(payload);
+      if (extras.length || visibility instanceof Error) {
+        socket.emit("room-error", visibility instanceof Error ? visibility.message : "Invalid room settings");
+        return;
+      }
+      enqueue(() => handleCreateRoom(io, socket, { visibility }));
     });
-    socket.on("create-room", (payload) => enqueue(() => handleCreateRoom(io, socket, payload)));
-    socket.on("join-room", (payload) => enqueue(() => handleJoinRoom(io, socket, payload)));
-    socket.on("join-public-room", (payload) => enqueue(() => handleJoinRoom(io, socket, payload, true)));
-    socket.on("leave-room", () => enqueue(() => handleLeaveRoom(io, socket)));
-    socket.on("start-match", () => enqueue(() => handleStartMatch(io, socket)));
-    socket.on("request-rematch", () => enqueue(() => handleRematch(io, socket)));
+    const join = (publicOnly: boolean) => (payload: unknown, ...extras: unknown[]) => {
+      const roomCode = readRoomCode(payload);
+      if (!roomCode || extras.length) return rejectInvalidJoin(socket);
+      enqueue(() => handleJoinRoom(io, socket, { roomCode }, publicOnly));
+    };
+    socket.on("join-room", join(false));
+    socket.on("join-public-room", join(true));
+    socket.on("leave-room", noPayload(() => enqueue(() => handleLeaveRoom(io, socket))));
+    socket.on("start-match", noPayload(() => enqueue(() => handleStartMatch(io, socket))));
+    socket.on("request-rematch", noPayload(() => enqueue(() => handleRematch(io, socket))));
     // Judging must not block disconnects or other membership operations.
-    socket.on("submit-code", (payload) => {
-      void handleSubmitCode(io, socket, payload).catch(console.error);
+    socket.on("submit-code", (payload, ...extras) => {
+      const submission = readSubmission(payload);
+      if (!submission || extras.length) {
+        socket.emit("room-error", "Invalid submission");
+        return;
+      }
+      void handleSubmitCode(io, socket, submission).catch(console.error);
     });
     socket.on("disconnect", () => {
       if (connectedUsers.get(userId) === socket.id) connectedUsers.delete(userId);

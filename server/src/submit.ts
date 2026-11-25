@@ -50,37 +50,38 @@ interface SubmissionPayload {
   code: string;
 }
 
-function isValidPayload(payload: unknown): payload is SubmissionPayload {
+export function readSubmission(payload: unknown): SubmissionPayload | undefined {
   if (
     typeof payload !== "object" ||
     payload === null ||
     Array.isArray(payload)
   ) {
-    return false;
+    return;
   }
 
   const { language, code, roundId, roundNumber } = payload as Partial<SubmissionPayload>;
   if (typeof roundId !== "string" || !roundId || roundId.length > 36 ||
       typeof roundNumber !== "number" || !Number.isSafeInteger(roundNumber) || roundNumber < 1) {
-    return false;
+    return;
   }
 
   if (
     typeof language !== "string" ||
     !VALID_LANGUAGES.has(language as SubmissionLanguage)
   ) {
-    return false;
+    return;
   }
 
   if (
     typeof code !== "string" ||
     code.length > 20000 ||
-    code.trim().length === 0
+    code.trim().length === 0 ||
+    /[\0\uD800-\uDFFF]/u.test(code)
   ) {
-    return false;
+    return;
   }
 
-  return true;
+  return { roundId, roundNumber, language, code };
 }
 
 export async function handleSubmitCode(
@@ -89,12 +90,13 @@ export async function handleSubmitCode(
   payload: unknown
 ): Promise<void> {
   // 1. Payload validation
-  if (!isValidPayload(payload)) {
+  const submission = readSubmission(payload);
+  if (!submission) {
     socket.emit("room-error", "Invalid submission");
     return;
   }
 
-  const { language, code } = payload;
+  const { language, code } = submission;
 
   // 2. Sender must be in a room (using socket.data.userId only)
   const userId = socket.data.userId as string | undefined;
@@ -121,7 +123,7 @@ export async function handleSubmitCode(
     return;
   }
 
-  if (payload.roundId !== room.matchId || payload.roundNumber !== room.roundNumber) {
+  if (submission.roundId !== room.matchId || submission.roundNumber !== room.roundNumber) {
     socket.emit("room-error", "This submission belongs to a different round.");
     return;
   }

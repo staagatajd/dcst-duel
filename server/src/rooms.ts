@@ -216,6 +216,32 @@ function failJoin(socket: Socket, message: unknown): void {
   socket.emit("room-error", clientErrorMessage(message));
 }
 
+export function rejectInvalidJoin(socket: Socket): void {
+  if (isRoomRateLimited(failedJoinAttempts, socket.data.userId)) {
+    socket.emit("room-error", RATE_LIMIT_MESSAGE);
+    return;
+  }
+  failJoin(socket, "Invalid room code");
+}
+
+export function readRoomCode(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
+  const raw = (payload as { roomCode?: unknown }).roomCode;
+  if (typeof raw !== "string" || !/^[\t\n\r -~]{1,32}$/.test(raw)) return;
+  const code = raw.trim();
+  if (/^[A-Za-z0-9]{6}$/.test(code)) return code.toUpperCase();
+}
+
+export function readRoomVisibility(payload: unknown): "private" | "public" | Error {
+  if (payload === undefined) return "private";
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return new Error("Invalid room settings");
+  }
+  const { visibility = "private" } = payload as { visibility?: unknown };
+  if (visibility === "private" || visibility === "public") return visibility;
+  return new Error("Invalid room visibility");
+}
+
 // Remove idle users too, even when they never send another event.
 setInterval(() => {
   const now = Date.now();
@@ -290,13 +316,9 @@ export async function handleCreateRoom(io: Server, socket: Socket, payload?: { v
     return;
   }
   recordRoomAttempt(createRoomAttempts, userId);
-  if (payload !== undefined && (payload === null || typeof payload !== "object" || Array.isArray(payload))) {
-    socket.emit("room-error", "Invalid room settings");
-    return;
-  }
-  const visibility = payload?.visibility ?? "private";
-  if (visibility !== "private" && visibility !== "public") {
-    socket.emit("room-error", "Invalid room visibility");
+  const visibility = readRoomVisibility(payload);
+  if (visibility instanceof Error) {
+    socket.emit("room-error", visibility.message);
     return;
   }
 
@@ -369,13 +391,8 @@ export async function handleJoinRoom(
   }
 
   // Validate incoming payload
-  if (!payload || typeof payload.roomCode !== "string") {
-    failJoin(socket, "Invalid room code");
-    return;
-  }
-
-  const code = payload.roomCode.trim().toUpperCase();
-  if (!/^[A-Z0-9]{6}$/.test(code)) {
+  const code = readRoomCode(payload);
+  if (!code) {
     failJoin(socket, "Invalid room code");
     return;
   }
