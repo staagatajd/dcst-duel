@@ -215,32 +215,38 @@ export async function handleSubmitCode(
       return;
     }
 
-    // 9. Verify room state is unchanged after await
+    const judgedAt = Date.now();
+    // At the deadline, count only verdicts already returned by the judge,
+    // including those still being saved. Work still being judged does not count.
     if (
       rooms.get(room.roomCode) !== room ||
       room.matchId !== matchId ||
       room.ending ||
-      room.status !== "playing"
+      room.status !== "playing" ||
+      judgedAt >= room.endsAt
     ) {
       submissionCounts.set(matchUserKey, submissionCount);
       return;
     }
 
-    // 10. Save submission row in the database
-    const { error: insertError } = await supabaseAdmin
-      .from("submissions")
-      .insert({
-        match_id: matchId,
-        player_id: userId,
-        language,
-        source_code: code,
-        passed_tests: judgeResult.passedTests,
-        total_tests: judgeResult.totalTests,
-        status: judgeResult.status,
-      });
+    const sequence = room.verdictSequence = (room.verdictSequence ?? 0) + 1;
+    const save = (room.verdictWrites ?? Promise.resolve()).then(async () =>
+      supabaseAdmin.rpc("record_match_verdict", {
+        p_match_id: matchId,
+        p_player_id: userId,
+        p_language: language,
+        p_source_code: code,
+        p_passed_tests: judgeResult.passedTests,
+        p_total_tests: judgeResult.totalTests,
+        p_status: judgeResult.status,
+        p_judged_at: new Date(judgedAt).toISOString(),
+        p_sequence: sequence,
+      }));
+    room.verdictWrites = save.then(() => {}, () => {});
+    const { data: saved, error: insertError } = await save;
 
-    if (insertError) {
-      console.error("Failed to save submission:", insertError.message);
+    if (insertError || saved !== true) {
+      if (insertError) console.error("Failed to save submission:", insertError.message);
       socket.emit("room-error", "Could not save your submission. Try again.");
       return;
     }

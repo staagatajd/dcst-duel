@@ -42,6 +42,8 @@ export interface Room {
   roundNumber?: number;
   endsAt?: number;
   ending?: boolean;
+  verdictWrites?: Promise<void>;
+  verdictSequence?: number;
   matchTimer?: ReturnType<typeof setTimeout>;
   openExpiresAt?: number;
   openRoomTimer?: ReturnType<typeof setTimeout>;
@@ -92,6 +94,10 @@ function scheduleOpenRoomExpiry(io: Server, room: Room, retryMs?: number): void 
     delete room.openRoomTimer;
     if (rooms.get(room.roomCode) !== room || room.status !== "waiting" || room.players.length !== 1 ||
         room.players[0].disconnected) return;
+    if (room.openExpiresAt !== undefined && Date.now() < room.openExpiresAt) {
+      scheduleOpenRoomExpiry(io, room);
+      return;
+    }
     try {
       const { data, error } = await supabaseAdmin.from("matches")
         .update({ status: "finished", end_reason: "cancelled", ended_at: new Date().toISOString(), host_available: false })

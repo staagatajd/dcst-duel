@@ -237,8 +237,6 @@ export async function handleStartMatch(
     };
     io.to(room.roomCode).emit("match-starting", { ...room.matchStarting, serverNow: Date.now() });
     io.to(room.roomCode).emit("room-state", toRoomState(room));
-    if (room.visibility) await publishRooms(io);
-
     room.matchTimer = setTimeout(() => {
       endMatch(io, room, { type: "time_up" }).catch((err) => {
         console.error(
@@ -246,7 +244,8 @@ export async function handleStartMatch(
           err instanceof Error ? err.message : String(err)
         );
       });
-    }, room.endsAt - Date.now() + 1000);
+    }, Math.max(0, room.endsAt - Date.now()));
+    if (room.visibility) await publishRooms(io);
   } catch {
     // Unexpected error: undo the lock so the host can try again.
     await undoLock();

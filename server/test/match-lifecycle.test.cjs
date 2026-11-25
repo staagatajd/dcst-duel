@@ -95,7 +95,21 @@ beforeEach(() => {
     return builder;
   };
   rpc = async (args) => ({ data: storedResult(args), error: null });
-  supabaseAdmin.rpc = async (_name, args) => { rpcCalls.push(args); return rpc(args); };
+  supabaseAdmin.rpc = async (name, args) => {
+    if (name === "lock_match_verdicts") {
+      return query("submissions", { operation: "select", match_id: args.p_match_id });
+    }
+    if (name === "record_match_verdict") {
+      const result = await query("submissions", {
+        operation: "insert",
+        value: { match_id: args.p_match_id, player_id: args.p_player_id,
+          status: args.p_status, passed_tests: args.p_passed_tests, total_tests: args.p_total_tests },
+      });
+      return { data: !result.error, error: result.error };
+    }
+    rpcCalls.push(args);
+    return rpc(args);
+  };
 });
 
 afterEach(() => {
@@ -236,6 +250,35 @@ test("a failed submission save cannot award a win", async () => {
   assert.equal(rpcCalls.length, 0);
   assert.equal(events.some((e) => e.event === "submission-result"), false);
   assert.equal(events.some((e) => e.event === "room-error"), true);
+});
+
+test("timeout waits for returned verdicts and keeps the first accepted winner", async () => {
+  const now = Date.now;
+  const base = now() + 4000;
+  const normalQuery = query;
+  const verdicts = [];
+  let release;
+  query = async (table, request) => {
+    if (table !== "submissions") return normalQuery(table, request);
+    if (request.operation === "select") return { data: verdicts, error: null };
+    if (!verdicts.length) await new Promise((resolve) => { release = resolve; });
+    verdicts.push(request.value);
+    return { error: null };
+  };
+  try {
+    Date.now = () => base;
+    const first = handleSubmitCode(io, host, { language: "python", code: "pass" });
+    await flush();
+    const second = handleSubmitCode(io, guest, { language: "python", code: "pass" });
+    await flush();
+    const ending = endMatch(io, room, { type: "time_up" });
+    assert.equal(rpcCalls.length, 0);
+    release();
+    await Promise.all([first, second, ending]);
+    assert.deepEqual(verdicts.map((verdict) => verdict.player_id), ["host", "guest"]);
+    assert.equal(rpcCalls[0].p_winner_id, "host");
+    assert.equal(rpcCalls[0].p_end_reason, "accepted");
+  } finally { Date.now = now; }
 });
 
 test("a player cannot join a room with a match pending completion", () => {

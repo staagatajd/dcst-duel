@@ -76,6 +76,8 @@ async function cleanupMatch(io: Server, room: Room, matchId: string): Promise<vo
     delete room.problemId;
     delete room.endsAt;
     delete room.ending;
+    delete room.verdictWrites;
+    delete room.verdictSequence;
     room.awaitingRematch = true;
     room.rematchReady = new Set();
     if (room.matchTimer) {
@@ -122,11 +124,11 @@ export async function endMatch(
   const attempt = async (): Promise<void> => {
     if (rooms.get(room.roomCode) !== room || room.matchId !== matchId) return;
     try {
-      // Read match submissions to evaluate outcomes and player best stats
-      const { data: submissions, error: subError } = await supabaseAdmin
-        .from("submissions")
-        .select("player_id, passed_tests, total_tests")
-        .eq("match_id", matchId);
+      // Include verdicts already returned while the round was open, even if their saves are pending.
+      await room.verdictWrites;
+      const { data: submissions, error: subError } = await supabaseAdmin.rpc(
+        "lock_match_verdicts", { p_match_id: matchId },
+      );
 
       if (subError) {
         throw new Error(subError.message);
@@ -145,9 +147,11 @@ export async function endMatch(
       let p_end_reason: string = how.type;
       let p_rated = true;
 
-      if (how.type === "accepted") {
+      const firstAccepted = submissions?.find((submission: { status: string }) =>
+        submission.status === "accepted");
+      if (firstAccepted || how.type === "accepted") {
         // The submitter solved the problem first: decisive win, rated
-        p_winner_id = how.winnerUserId;
+        p_winner_id = firstAccepted?.player_id ?? (how.type === "accepted" ? how.winnerUserId : null);
         p_is_draw = false;
         p_end_reason = "accepted";
         p_rated = true;

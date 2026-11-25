@@ -92,6 +92,7 @@ function database() {
         (!r.player2_id && r.host_available && r.open_expires_at && r.open_expires_at <= now)))
         .forEach((r) => Object.assign(r, { status: "finished", end_reason: "cancelled", host_available: false }));
     }
+    if (name === "lock_match_verdicts") return { data: [], error: null };
     if (name === "finish_match") {
       const r = records.find((r) => r.id === args.p_match_id);
       Object.assign(r, { status: "finished", end_reason: args.p_end_reason });
