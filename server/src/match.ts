@@ -92,6 +92,10 @@ export async function handleStartMatch(
     socket.emit("room-error", "Room is no longer available");
     return;
   }
+  if (room.readyExpiresAt !== undefined && room.readyExpiresAt <= Date.now()) {
+    socket.emit("room-error", "Room expired");
+    return;
+  }
 
   // Guard 3: the room needs both players.
   if (room.players.length < 2) {
@@ -220,6 +224,7 @@ export async function handleStartMatch(
     room.matchId = match.id as string;
     room.reservationId = match.id as string;
     room.endsAt = endsAt;
+    delete room.readyExpiresAt;
     if (room.pendingLeaves?.size) {
       const leaver = room.pendingLeaves.values().next().value as string;
       await endMatch(io, room, room.pendingLeaves.size === 2

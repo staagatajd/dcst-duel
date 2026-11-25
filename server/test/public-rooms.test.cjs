@@ -14,7 +14,7 @@ const { supabaseAdmin } = require("../src/db.ts");
 const { connectedUsers } = require("../src/auth.ts");
 const { registerRoomHandlers } = require("../src/socket-handlers.ts");
 const { rooms, clearGraceTimers, clearOpenRoomTimer, recoverWaitingRooms, maintainWaitingRooms, removeRoomPlayer, handleLeaveRoom } = require("../src/rooms.ts");
-const { OPEN_ROOM_TIMEOUT_MS } = require("../src/discovery.ts");
+const { OPEN_ROOM_TIMEOUT_MS, READY_ROOM_TIMEOUT_MS } = require("../src/discovery.ts");
 const { endMatch } = require("../src/finish.ts");
 const { cancelStaleMatches } = require("../src/cleanup.ts");
 const { GENERIC_CLIENT_ERROR } = require("../src/client-errors.ts");
@@ -78,7 +78,8 @@ function database() {
       const now = new Date().toISOString();
       const r = records.find((r) => r.room_code === args.p_code && r.status === "waiting" && !r.player2_id && r.host_available && r.expires_at > now && (!r.open_expires_at || r.open_expires_at > now) && (!args.p_public_only || r.visibility === "public"));
       if (!r) return unavailable("Room is full or no longer available");
-      Object.assign(r, { player2_id: args.p_player, open_expires_at: null, expires_at: new Date(Date.now() + 60000).toISOString() });
+      Object.assign(r, { player2_id: args.p_player, open_expires_at: null,
+        expires_at: new Date(Date.now() + READY_ROOM_TIMEOUT_MS).toISOString() });
       return { data: { ...r }, error: null };
     }
     if (name === "release_waiting_room") {
@@ -353,6 +354,22 @@ test("a guest leaving starts a fresh deadline after a joined room outlives its o
   assert.ok(Date.parse(db.records[0].open_expires_at) > Date.now());
   const closed = event(host, "room-closed"); await closed;
   assert.equal(db.records[0].end_reason, "cancelled"); assert.equal(rooms.has(roomCode), false);
+});
+
+test("a full ready room retains its deadline and expiration notifies both players", async (t) => {
+  const db = database(), b = await backend(); t.after(() => b.close());
+  const host = await b.connect("host"), guest = await b.connect("guest");
+  const created = event(host, "room-created"); host.emit("create-room"); const { roomCode } = await created;
+  const joined = event(guest, "room-joined"); guest.emit("join-room", { roomCode }); await joined;
+  const deadline = db.records[0].expires_at;
+  assert.ok(Date.parse(deadline) > Date.now() + 60_000);
+  await maintainWaitingRooms(b.io);
+  assert.equal(db.records[0].expires_at, deadline);
+  db.records[0].expires_at = new Date(Date.now() - 1).toISOString();
+  const closed = [event(host, "room-closed"), event(guest, "room-closed")];
+  await maintainWaitingRooms(b.io);
+  for (const notice of await Promise.all(closed)) assert.equal(notice.reason, "Room expired");
+  assert.equal(rooms.has(roomCode), false);
 });
 
 test("the test timeout override cannot shorten production's five-minute timeout", async (t) => {

@@ -3,7 +3,7 @@ import { Room, rooms, toRoomState, removeRoomPlayer, clearGraceTimers } from "./
 import { supabaseAdmin } from "./db";
 import { MATCH_TIME_LIMIT_SECONDS } from "./match";
 import { clearMatchState } from "./submit";
-import { publishRooms } from "./discovery";
+import { publishRooms, READY_ROOM_TIMEOUT_MS } from "./discovery";
 
 export type EndMatchReason =
   | { type: "accepted"; winnerUserId: string }
@@ -70,6 +70,7 @@ async function cleanupMatch(io: Server, room: Room, matchId: string): Promise<vo
     clearGraceTimers(room);
     delete room.matchStarting;
     room.status = room.players.length >= 2 ? "ready" : "waiting";
+    if (room.status === "ready") room.readyExpiresAt = Date.now() + READY_ROOM_TIMEOUT_MS;
     delete room.matchId;
     delete room.reservationId;
     room.lastProblemId = room.problemId;

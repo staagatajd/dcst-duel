@@ -6,6 +6,7 @@ import { describeError } from "./errors";
 
 export const DISCOVERY_CHANNEL = "public-room-browser";
 export const OPEN_ROOM_TIMEOUT_MS = 5 * 60_000;
+export const READY_ROOM_TIMEOUT_MS = 5 * 60_000;
 
 function openRoomTimeoutMs(): number {
   const testTimeout = Number(process.env.TEST_OPEN_ROOM_TIMEOUT_MS);
@@ -77,11 +78,13 @@ export async function releaseReservation(room: Room, userId: string): Promise<bo
 
 export async function setHostAvailability(room: Room, available: boolean): Promise<void> {
   if (!room.reservationId || room.status === "playing") return;
-  const { error } = await supabaseAdmin.from("matches").update({
+  const renew = available && room.status === "waiting";
+  const update = supabaseAdmin.from("matches").update({
     host_available: available,
-    ...(available ? { expires_at: new Date(Date.now() + 60_000).toISOString() } : {}),
+    ...(renew ? { expires_at: new Date(Date.now() + 60_000).toISOString() } : {}),
   }).eq("id", room.reservationId).eq("status", "waiting")
     .gt("expires_at", new Date().toISOString());
+  const { error } = await (renew ? update.is("player2_id", null) : update);
   if (error) {
     console.error("Room availability update failed:", describeError(error));
     throw new Error("Could not update room availability");

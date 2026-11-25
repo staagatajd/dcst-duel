@@ -46,6 +46,7 @@ export interface Room {
   verdictSequence?: number;
   matchTimer?: ReturnType<typeof setTimeout>;
   openExpiresAt?: number;
+  readyExpiresAt?: number;
   openRoomTimer?: ReturnType<typeof setTimeout>;
   graceTimers?: Map<string, ReturnType<typeof setTimeout>>;
   matchStarting?: MatchStartingPayload;
@@ -436,6 +437,7 @@ export async function handleJoinRoom(
     rating: socket.data.rating,
   });
   room.status = "ready";
+  room.readyExpiresAt = Date.parse((data as WaitingMatch).expires_at);
   clearOpenRoomTimer(room);
   delete room.openExpiresAt;
 
@@ -558,6 +560,7 @@ export async function recoverWaitingRooms(io: Server): Promise<void> {
       roomCode: row.room_code, hostUserId: row.player1_id,
       visibility: row.visibility, reservationId: row.id, problemId: row.problem_id,
       status: row.player2_id ? "ready" : "waiting",
+      readyExpiresAt: row.player2_id ? Date.parse(row.expires_at) : undefined,
       openExpiresAt: row.open_expires_at ? Date.parse(row.open_expires_at) : undefined,
       players: [{ userId: row.player1_id, ...host, socketId: "", disconnected: true }],
     };
@@ -565,7 +568,8 @@ export async function recoverWaitingRooms(io: Server): Promise<void> {
       userId: row.player2_id, ...guest, socketId: "", disconnected: true,
     });
     const { error: updateError } = await supabaseAdmin.from("matches").update({
-      host_available: false, expires_at: new Date(Date.now() + DISCONNECT_GRACE_MS).toISOString(),
+      host_available: false,
+      ...(row.player2_id ? {} : { expires_at: new Date(Date.now() + DISCONNECT_GRACE_MS).toISOString() }),
     }).eq("id", row.id).eq("status", "waiting");
     if (updateError) throw new Error(`Waiting-room recovery update failed: ${describeError(updateError)}`);
     recovered.push(room);
@@ -592,6 +596,11 @@ export async function recoverWaitingRooms(io: Server): Promise<void> {
 /** Renew connected hosts' leases, expire abandoned records, and reconcile cache. */
 export async function maintainWaitingRooms(io: Server): Promise<void> {
   for (const room of rooms.values()) {
+    if (!room.reservationId && room.status === "ready" &&
+        room.readyExpiresAt !== undefined && room.readyExpiresAt <= Date.now()) {
+      closeExpiredRoom(io, room);
+      continue;
+    }
     if (room.visibility && !room.reservationId && room.status === "waiting" && !room.awaitingRematch) {
       // A guest can leave a finished round while the database is unavailable.
       // Retry creating the host's next waiting record without reopening history.
@@ -600,9 +609,9 @@ export async function maintainWaitingRooms(io: Server): Promise<void> {
       const host = room.players.find((p) => p.userId === room.hostUserId);
       if (host?.disconnected) await setHostAvailability(room, false);
     }
-    if (room.reservationId && room.status !== "playing") {
+    if (room.reservationId && room.status === "waiting") {
       // Recover a deadline write that failed after releasing a guest's slot.
-      if (room.status === "waiting" && room.players.length === 1 && !room.openExpiresAt) {
+      if (room.players.length === 1 && !room.openExpiresAt) {
         await resetOpenRoomDeadline(room);
         scheduleOpenRoomExpiry(io, room);
       }
@@ -694,6 +703,7 @@ async function removePlayer(io: Server, room: Room, userId: string): Promise<boo
     room.graceTimers?.delete(userId);
     room.players = room.players.filter((p) => p.userId !== userId);
     room.status = "waiting";
+    delete room.readyExpiresAt;
     // A guest leaving a completed round gives the host a fresh reservation.
     socket?.leave(room.roomCode);
     if (!room.reservationId && room.visibility) {
