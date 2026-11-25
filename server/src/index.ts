@@ -8,7 +8,7 @@ import { cancelStaleMatches } from "./cleanup";
 import { registerRoomHandlers } from "./socket-handlers";
 import { resolvePort, startBackend, type StartupState } from "./startup";
 import { describeError } from "./errors";
-import { createConnectionLimiter } from "./connection-limit";
+import { createConnectionLimiter, resolveClientIp } from "./connection-limit";
 import * as textParser from "./text-socket-parser";
 import { allowsSocketOrigin, resolveClientOrigins } from "./client-origins";
 
@@ -68,8 +68,9 @@ io.use((_socket, next) => {
   next();
 });
 const allowConnection = createConnectionLimiter();
+const trustProxy = process.env.TRUST_PROXY;
 io.use((socket, next) => {
-  if (!allowConnection(socket.handshake.address)) {
+  if (!allowConnection(resolveClientIp(socket.handshake, trustProxy))) {
     return next(new Error("Too many attempts. Wait a minute."));
   }
   next();

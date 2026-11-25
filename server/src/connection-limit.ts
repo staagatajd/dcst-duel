@@ -1,6 +1,21 @@
+import type { IncomingHttpHeaders } from "node:http";
+import { isIP } from "node:net";
+
 const WINDOW_MS = 60_000;
 const MAX_ATTEMPTS = 120;
 const MAX_PEERS = 4096;
+
+export function resolveClientIp(
+  handshake: { address: string; headers: IncomingHttpHeaders },
+  trustProxy: string | undefined,
+): string {
+  if (trustProxy !== "1" && trustProxy !== "true") return handshake.address;
+
+  const forwardedFor = handshake.headers["x-forwarded-for"];
+  const header = Array.isArray(forwardedFor) ? forwardedFor[0] : forwardedFor;
+  const firstAddress = header?.split(",", 1)[0].trim();
+  return firstAddress && isIP(firstAddress) ? firstAddress : handshake.address;
+}
 
 export function createConnectionLimiter() {
   const peers = new Map<string, { until: number; attempts: number }>();
