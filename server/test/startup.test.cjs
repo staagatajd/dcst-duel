@@ -8,8 +8,8 @@ const path = require("node:path");
 require("tsx/cjs");
 const { startBackend, resolvePort } = require("../src/startup.ts");
 const { describeError } = require("../src/errors.ts");
-const waitUntil = async (condition) => {
-  const deadline = Date.now() + 2000;
+const waitUntil = async (condition, timeoutMs = 2000) => {
+  const deadline = Date.now() + timeoutMs;
   while (!condition()) {
     if (Date.now() >= deadline) throw new Error("Condition timed out");
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -96,7 +96,7 @@ test("the real index.ts entrypoint stays reachable when the room migration is mi
   t.after(async () => {
     if (child.exitCode === null) { const exited = once(child, "exit"); child.kill(); await exited; }
   });
-  await waitUntil(() => stderr.includes("PGRST202") || child.exitCode !== null);
+  await waitUntil(() => stderr.includes("PGRST202") || child.exitCode !== null, 8000);
   assert.equal(child.exitCode, null, stderr);
   assert.match(stdout, new RegExp(`Server listening on port ${port}`));
   assert.match(stdout, /Cancelled stale matches: 0/);

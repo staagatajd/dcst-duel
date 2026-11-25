@@ -2,7 +2,6 @@ import { Server } from "socket.io";
 import { Room, rooms, toRoomState, removeRoomPlayer, clearGraceTimers } from "./rooms";
 import { supabaseAdmin } from "./db";
 import { MATCH_TIME_LIMIT_SECONDS } from "./match";
-import { clearMatchState } from "./submit";
 import { publishRooms, READY_ROOM_TIMEOUT_MS } from "./discovery";
 
 export type EndMatchReason =
@@ -63,9 +62,6 @@ function getBestSubmission(
  * Clean up match state and in-memory counters.
  */
 async function cleanupMatch(io: Server, room: Room, matchId: string): Promise<void> {
-  const userIds = room.players.map((p) => p.userId);
-  clearMatchState(matchId, userIds);
-
   if (rooms.get(room.roomCode) === room && room.matchId === matchId) {
     clearGraceTimers(room);
     delete room.matchStarting;
@@ -79,6 +75,7 @@ async function cleanupMatch(io: Server, room: Room, matchId: string): Promise<vo
     delete room.ending;
     delete room.verdictWrites;
     delete room.verdictSequence;
+    delete room.submissionCounts;
     room.awaitingRematch = true;
     room.rematchReady = new Set();
     if (room.matchTimer) {

@@ -322,6 +322,23 @@ test("a submission needs the active match ID and round number", async () => {
   } finally { query = originalQuery; }
 });
 
+test("a late judge failure cannot restore counters after match cleanup", async () => {
+  const now = Date.now;
+  const base = now() + 8000;
+  let rejectJudge;
+  global.fetch = () => new Promise((_resolve, reject) => { rejectJudge = reject; });
+  try {
+    Date.now = () => base;
+    const pending = handleSubmitCode(io, host, submission);
+    await flush();
+    assert.equal(room.submissionCounts.get("host"), 1);
+    await endMatch(io, room, { type: "time_up" });
+    rejectJudge(new Error("Judge unavailable"));
+    await pending;
+    assert.equal(room.submissionCounts, undefined);
+  } finally { Date.now = now; }
+});
+
 test("the host cannot bypass rematch consent with start-match", async () => {
   await endMatch(io, room, { type: "accepted", winnerUserId: "host" });
   await handleStartMatch(io, host);

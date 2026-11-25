@@ -45,6 +45,7 @@ export interface Room {
   ending?: boolean;
   verdictWrites?: Promise<void>;
   verdictSequence?: number;
+  submissionCounts?: Map<string, number>;
   matchTimer?: ReturnType<typeof setTimeout>;
   openExpiresAt?: number;
   readyExpiresAt?: number;

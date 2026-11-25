@@ -16,25 +16,13 @@ const inFlightSubmissions = new Set<string>();
 
 // User ID -> timestamp of their last submission attempt
 const lastSubmissionTimes = new Map<string, number>();
-
-// `${matchId}:${userId}` -> number of submissions made during the match
-const submissionCounts = new Map<string, number>();
-
-/**
- * Delete in-memory submission counters for the given match.
- */
-export function clearMatchState(matchId: string, userIds?: string[]): void {
-  if (userIds) {
-    for (const userId of userIds) {
-      submissionCounts.delete(`${matchId}:${userId}`);
-    }
+const SUBMISSION_COOLDOWN_MS = 3000;
+setInterval(() => {
+  const cutoff = Date.now() - SUBMISSION_COOLDOWN_MS;
+  for (const [userId, timestamp] of lastSubmissionTimes) {
+    if (timestamp <= cutoff) lastSubmissionTimes.delete(userId);
   }
-  for (const key of submissionCounts.keys()) {
-    if (key.startsWith(`${matchId}:`)) {
-      submissionCounts.delete(key);
-    }
-  }
-}
+}, SUBMISSION_COOLDOWN_MS).unref();
 
 const VALID_LANGUAGES = new Set<SubmissionLanguage>([
   "c",
@@ -143,15 +131,15 @@ export async function handleSubmitCode(
   // 6. Cooldown and per-match submission limit
   const now = Date.now();
   const lastTime = lastSubmissionTimes.get(userId);
-  if (lastTime !== undefined && now - lastTime < 3000) {
+  if (lastTime !== undefined && now - lastTime < SUBMISSION_COOLDOWN_MS) {
     socket.emit("room-error", "Please wait a few seconds");
     return;
   }
 
   const matchId = room.matchId;
   const problemId = room.problemId;
-  const matchUserKey = `${matchId}:${userId}`;
-  const submissionCount = submissionCounts.get(matchUserKey) ?? 0;
+  const submissionCounts = room.submissionCounts ??= new Map();
+  const submissionCount = submissionCounts.get(userId) ?? 0;
   if (submissionCount >= 30) {
     socket.emit("room-error", "Submission limit reached");
     return;
@@ -159,7 +147,13 @@ export async function handleSubmitCode(
 
   inFlightSubmissions.add(userId);
   lastSubmissionTimes.set(userId, now);
-  submissionCounts.set(matchUserKey, submissionCount + 1);
+  submissionCounts.set(userId, submissionCount + 1);
+  const refundAttempt = () => {
+    if (rooms.get(room.roomCode) !== room || room.matchId !== matchId || room.ending ||
+        room.status !== "playing" || room.submissionCounts !== submissionCounts) return;
+    if (submissionCount) submissionCounts.set(userId, submissionCount);
+    else submissionCounts.delete(userId);
+  };
 
   try {
     // 7. Load tests and time limit from the database
@@ -178,7 +172,7 @@ export async function handleSubmitCode(
           .single(),
       ]);
     } catch (dbErr: unknown) {
-      submissionCounts.set(matchUserKey, submissionCount);
+      refundAttempt();
       const errorMessage =
         dbErr instanceof Error ? dbErr.message : String(dbErr);
       console.error("Database query error:", errorMessage);
@@ -194,7 +188,7 @@ export async function handleSubmitCode(
       !problemRes.data ||
       typeof problemRes.data.time_limit_ms !== "number"
     ) {
-      submissionCounts.set(matchUserKey, submissionCount);
+      refundAttempt();
       socket.emit("room-error", "Could not judge your code");
       return;
     }
@@ -216,7 +210,7 @@ export async function handleSubmitCode(
     try {
       judgeResult = await judgeSubmission(language, code, tests, timeLimitMs);
     } catch (err: unknown) {
-      submissionCounts.set(matchUserKey, submissionCount);
+      refundAttempt();
       const errorMessage = err instanceof Error ? err.message : String(err);
       console.error("Judge submission error:", errorMessage);
       socket.emit("room-error", err instanceof JudgeBusyError
@@ -235,7 +229,6 @@ export async function handleSubmitCode(
       room.status !== "playing" ||
       judgedAt >= room.endsAt
     ) {
-      submissionCounts.set(matchUserKey, submissionCount);
       return;
     }
 
@@ -294,7 +287,7 @@ export async function handleSubmitCode(
       await endMatch(io, room, { type: "accepted", winnerUserId: userId });
     }
   } catch (err: unknown) {
-    submissionCounts.set(matchUserKey, submissionCount);
+    refundAttempt();
     const errorMessage =
       err instanceof Error ? err.message : String(err);
     console.error("Unexpected submit error:", errorMessage);
