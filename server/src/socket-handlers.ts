@@ -1,5 +1,5 @@
 import { Server } from "socket.io";
-import { connectedUsers } from "./auth";
+import { connectedUsers, monitorSocketSession } from "./auth";
 import { handleCreateRoom, handleJoinRoom, handleLeaveRoom, getRoomByUserId, resumeRoom, toRoomState } from "./rooms";
 import { handleStartMatch, handleRematch } from "./match";
 import { handleSubmitCode } from "./submit";
@@ -84,6 +84,7 @@ export function registerRoomHandlers(io: Server): void {
       if (connectedUsers.get(userId) === socket.id) connectedUsers.delete(userId);
       enqueue(() => handleLeaveRoom(io, socket, true), true, true);
     });
+    monitorSocketSession(socket);
   });
 
 }
