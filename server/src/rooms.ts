@@ -462,25 +462,25 @@ export async function handleLeaveRoom(
     player.disconnectDeadline = Date.now() + DISCONNECT_GRACE_MS;
     const timers = (room.graceTimers ??= new Map());
     const timer = setTimeout(async () => {
-      if (rooms.get(room.roomCode) !== room || timers.get(userId) !== timer ||
-          !player.disconnected) return;
-      timers.delete(userId);
-
-      if (room.status !== "playing") {
-        await removeOfflinePlayer(io, room, userId);
-        return;
-      }
-
-      // A disconnect can also happen while the match-start database write waits.
-      if (!room.matchId) {
-        clearGraceTimers(room);
-        for (const offline of [...room.players]) {
-          if (offline.disconnected) await removeRoomPlayer(io, room, offline.userId);
-        }
-        return;
-      }
-      const opponent = room.players.find((p) => p.userId !== userId);
       try {
+        if (rooms.get(room.roomCode) !== room || timers.get(userId) !== timer ||
+            !player.disconnected) return;
+        timers.delete(userId);
+
+        if (room.status !== "playing") {
+          await removeOfflinePlayer(io, room, userId);
+          return;
+        }
+
+        // A disconnect can also happen while the match-start database write waits.
+        if (!room.matchId) {
+          clearGraceTimers(room);
+          for (const offline of [...room.players]) {
+            if (offline.disconnected) await removeOfflinePlayer(io, room, offline.userId);
+          }
+          return;
+        }
+        const opponent = room.players.find((p) => p.userId !== userId);
         await endMatch(io, room, opponent?.disconnected
           ? { type: "abandoned" }
           : { type: "forfeit", leaverUserId: userId });

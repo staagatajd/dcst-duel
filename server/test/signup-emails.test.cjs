@@ -51,6 +51,8 @@ function form(result = { error: null }) {
         async signInWithPassword(payload) { requests.push(payload); return { error: null }; },
       } }) };
       if (name === "@/lib/fonts") return { pressStart2P: { className: "font" } };
+      if (name === "./duel-artwork") return { DuelArtwork: "DuelArtwork" };
+      if (name === "./auth.css") return {};
       if (name === "lucide-react" || name.startsWith("@/components/ui/")) return new Proxy({}, { get: (_, key) => key });
       throw new Error(`Unexpected import: ${name}`);
     },
@@ -62,7 +64,7 @@ function form(result = { error: null }) {
   return {
     requests, render, input,
     signup(email) {
-      find(render(), (node) => node.type === "button" && node.props.children?.[0] === "Sign up").props.onClick();
+      find(render(), (node) => node.type === "button" && node.props.children === "Sign up").props.onClick();
       input("signup-username", "email_test"); input("signup-email", email); input("signup-password", "test-password");
       return find(render(), (node) => node.type === "form").props.onSubmit({ preventDefault() {} });
     },

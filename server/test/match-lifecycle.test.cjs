@@ -657,3 +657,22 @@ test("explicit guest leave during match setup cannot leave a disconnected host b
   await timer();
   assert.equal(rpcCalls.length, 0);
 });
+
+test("a failed reservation release during disconnect grace is caught and retried", async () => {
+  delete room.matchId;
+  room.reservationId = "waiting";
+  let releases = 0;
+  rpc = async () => {
+    releases++;
+    return { data: null, error: releases === 1 ? new Error("temporary DB failure") : null };
+  };
+
+  await disconnectSocket(guest);
+  await assert.doesNotReject(room.graceTimers.get("guest")());
+  assert.equal(releases, 1);
+  assert.equal(room.players.length, 2);
+  room.graceTimers.get("guest")();
+  await flush();
+  assert.equal(releases, 2);
+  assert.deepEqual(room.players.map((player) => player.userId), ["host"]);
+});

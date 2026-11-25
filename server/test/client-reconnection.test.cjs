@@ -136,6 +136,8 @@ function renderer(code, component, initialProps, auth = authMock()) {
       if (name === "@/components/match-screen") return { MatchScreen: "MatchScreen" };
       if (name === "@/components/result-screen") return { ResultScreen: "ResultScreen" };
       if (name === "@/components/code-editor") return { CodeEditor: "CodeEditor" };
+      if (name === "./duel-artwork") return { DuelArtwork: "DuelArtwork" };
+      if (name === "./auth.css") return {};
       if (name === "@/components/arena-ui") return { PlayerBadge: "PlayerBadge", initials: () => "ME" };
       if (name === "./lobby-ui.css") return {};
       if (name === "@/components/ui/sonner") return { Toaster: "Toaster" };
