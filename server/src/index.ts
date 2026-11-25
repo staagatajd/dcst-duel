@@ -10,16 +10,12 @@ import { resolvePort, startBackend, type StartupState } from "./startup";
 import { describeError } from "./errors";
 import { createConnectionLimiter } from "./connection-limit";
 import * as textParser from "./text-socket-parser";
+import { allowsSocketOrigin, resolveClientOrigins } from "./client-origins";
 
 const app = express();
 let startup: StartupState | undefined;
 
-// Parse CLIENT_ORIGINS: comma-separated list, default http://localhost:3000
-const rawOrigins = process.env.CLIENT_ORIGINS || "http://localhost:3000";
-const allowedOrigins = rawOrigins
-  .split(",")
-  .map((origin) => origin.trim())
-  .filter(Boolean);
+const allowedOrigins = resolveClientOrigins(process.env.CLIENT_ORIGINS, process.env.NODE_ENV === "production");
 
 // CORS middleware: only allow configured origins, no wildcard
 app.use(
@@ -48,6 +44,17 @@ const io = new Server(httpServer, {
   cors: {
     origin: allowedOrigins,
   },
+  allowRequest: (request, done) => {
+    const allowed = allowsSocketOrigin(request.headers, allowedOrigins);
+    done(allowed ? null : "Origin not allowed", allowed);
+  },
+});
+// Engine.IO calls allowRequest on new sessions. Also check WebSocket upgrades on existing sessions.
+io.engine.use((request: http.IncomingMessage, _response: http.ServerResponse, next: (error?: Error) => void) => {
+  if (request.headers.upgrade && !allowsSocketOrigin(request.headers, allowedOrigins)) {
+    return next(new Error("Origin not allowed"));
+  }
+  next();
 });
 
 // Authenticate socket connections with Supabase JWT

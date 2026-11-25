@@ -3,6 +3,7 @@ export const GENERIC_CLIENT_ERROR = "Something went wrong. Please try again.";
 
 export const CLIENT_ERROR_MESSAGES = [
   "Unauthorized",
+  "Origin not allowed",
   "Already connected in another tab",
   "Matchmaking is recovering. Please try again shortly.",
   "Invalid room settings",
